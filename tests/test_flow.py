@@ -58,13 +58,32 @@ def test_security():
 
 def test_websocket_push():
     c = TestClient(app); cid, t = setup(c, "ws@b.vn"); dev = pair(c, cid, t)
-    with c.websocket_connect("/ws/device", headers={"Authorization": "Bearer " + dev["token"]}) as ws:
+    H = {"Authorization": "Bearer " + dev["token"]}
+    with c.websocket_connect("/ws/device", headers=H) as ws:
         c.post(f"/children/{cid}/command", data={"csrf": t, "type": "lock"})
         assert ws.receive_json()["type"] == "lock"
+
+        # Đổi chính sách đẩy sync_policy tức thời qua WebSocket
+        c.post(f"/children/{cid}/limit", data={"csrf": t, "daily": 90})
+        msg_pol = ws.receive_json()
+        assert msg_pol["type"] == "sync_policy" and msg_pol["version"] >= 2
+
+        # Duyệt xin thêm giờ đẩy lệnh add_time tức thời qua WebSocket
+        rid = c.post("/api/device/requests", headers=H, json={"kind": "more_time", "reason": "Học nhóm", "minutes": 25}).json()["request_id"]
+        c.post(f"/requests/{rid}/answer", data={"csrf": t, "decision": "approve"})
+        msg_add = ws.receive_json()
+        assert msg_add["type"] == "add_time" and msg_add["minutes"] == 25
+
+        # Duyệt mở chặn tên miền đẩy sync_policy tức thời qua WebSocket
+        rid2 = c.post("/api/device/requests", headers=H, json={"kind": "unblock_domain", "subject": "vietjack.com", "reason": "Tài liệu"}).json()["request_id"]
+        c.post(f"/requests/{rid2}/answer", data={"csrf": t, "decision": "approve"})
+        assert ws.receive_json()["type"] == "sync_policy"
 
 def test_kid_web():
     p, k = TestClient(app), TestClient(app)
     cid, t = setup(p, "kid@b.vn")
+    p.post(f"/children/{cid}/groups", data={"csrf": t, "gid": "study", "start": "00:00", "end": "23:59",
+                                            **{f"d{i}": "on" for i in range(7)}})
     p.post(f"/children/{cid}/apps/add", data={"csrf": t, "name": "Toán", "exe": "math.exe", "group": "study"})
     code = re.search(r'class="code">([A-Z0-9]{8})', p.post(f"/children/{cid}/enroll", data={"csrf": t}, follow_redirects=True).text).group(1)
     assert k.post("/kid/pair", data={"code": code, "name": "Máy bạn"}).status_code == 400            # chưa đồng ý

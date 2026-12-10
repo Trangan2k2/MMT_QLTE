@@ -1,16 +1,18 @@
 """Bộ đếm thời gian dùng máy dùng đồng hồ đơn điệu (monotonic) và phát hiện chỉnh đồng hồ hệ thống."""
 import ctypes
+import datetime as dt
 import sys
 import time
-import datetime as dt
 from typing import Callable
 
 
 def windows_idle_seconds() -> float:
     if sys.platform != "win32":
         return 0.0
+
     class LASTINPUTINFO(ctypes.Structure):
         _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
     lii = LASTINPUTINFO()
     lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
     if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
@@ -28,6 +30,7 @@ class ScreenTimeTracker:
         monotonic_fn: Callable[[], float] = time.monotonic,
         wall_fn: Callable[[], float] = time.time,
         idle_fn: Callable[[], float] = windows_idle_seconds,
+        initial_used_sec: float = 0.0,
     ):
         self.idle_threshold_sec = idle_threshold_sec
         self.grace_period_sec = grace_period_sec
@@ -37,7 +40,8 @@ class ScreenTimeTracker:
         self._idle = idle_fn
         self._last_mono = self._mono()
         self._last_wall = self._wall()
-        self.used_today_sec: float = 0.0
+        self.current_day: dt.date = dt.datetime.fromtimestamp(self._last_wall).date()
+        self.used_today_sec: float = max(0.0, float(initial_used_sec))
         self.warned_marks: set[int] = set()
         self._grace_started_mono: float | None = None
 
@@ -52,8 +56,18 @@ class ScreenTimeTracker:
         self._last_wall = now_w
 
         # Phát hiện chỉnh lùi hoặc tua đồng hồ hệ thống
-        if abs(dt_w - dt_m) > self.clock_drift_threshold_sec:
+        anomaly = abs(dt_w - dt_m) > self.clock_drift_threshold_sec
+        if anomaly:
             events.append(("clock_anomaly", f"drift={int(dt_w - dt_m)}s"))
+
+        # Tự reset khi bước sang ngày mới hợp lệ (không bị tua đồng hồ)
+        wall_day = dt.datetime.fromtimestamp(now_w).date()
+        if not anomaly and wall_day > self.current_day:
+            self.current_day = wall_day
+            self.used_today_sec = 0.0
+            self.warned_marks.clear()
+            self._grace_started_mono = None
+            events.append(("day_rollover", wall_day.isoformat()))
 
         if not locked and self._idle() < self.idle_threshold_sec:
             self.used_today_sec += dt_m

@@ -261,3 +261,123 @@ def test_integration_schedule_matrix_and_csv_export():
     c.post(f"/children/{cid}/schedule", data={"csrf": t, "row_0": "1" * 48})
     csv_resp = c.get(f"/children/{cid}/report.csv")
     assert csv_resp.status_code == 200 and "Loai,Ten,Gia_tri" in csv_resp.text
+
+
+def test_tray_ipc_token_auto_resolution():
+    import httpx
+    from agent.service import AgentRunner
+    from agent.tray_ui import resolve_ipc_token
+
+    tmp_dir = Path(tempfile.mkdtemp())
+    runner = AgentRunner(data_dir=tmp_dir, dns_port=0, ipc_port=0)
+    runner._start_ipc()
+    try:
+        tok = resolve_ipc_token(data_dir=tmp_dir)
+        assert tok and tok == runner.ipc_token
+        base = f"http://127.0.0.1:{runner.bound_ipc_port}"
+        assert httpx.get(f"{base}/status", timeout=2.0).status_code == 403
+        ok = httpx.get(f"{base}/status", headers={"X-IPC-Token": tok}, timeout=2.0)
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["daily_limit_min"] == 120 and "group_used_min" in body
+    finally:
+        runner.stop()
+
+
+def test_app_controller_duration_multiprocess_and_group_quota():
+    mono = [1000.0]
+    ctrl = AppController(monotonic_fn=lambda: mono[0])
+    pol = {
+        "daily_limit_min": 180,
+        "apps": [{"name": "Video", "exe": "video.exe", "sha256": "", "group": "fun", "enabled": True}],
+        "groups": {"fun": {"days": "1111111", "start": "00:00", "end": "23:59", "limit_min": 2}},
+    }
+    stopped: list[tuple[str, int]] = []
+    terminated = [0]
+
+    def _procs():
+        return [
+            {"pid": 101, "name": "video.exe", "exe": "", "terminate": lambda: terminated.__setitem__(0, terminated[0] + 1)},
+            {"pid": 102, "name": "video.exe", "exe": "", "terminate": lambda: terminated.__setitem__(0, terminated[0] + 1)},
+        ]
+
+    now_ok = dt.datetime(2026, 12, 10, 15, 0)
+    ctrl.enforce_once(pol, locked=False, used_today_min=0, now_local=now_ok, on_stop=lambda e, d: stopped.append((e, d)), processes=_procs())
+    mono[0] += 70.0
+    ctrl.flush_running_apps(lambda e, d: stopped.append((e, d)), min_chunk_sec=60)
+    assert stopped == [("video.exe", 70)]
+
+    mono[0] += 50.0  # Tổng cộng 120s = 2 phút (không bị nhân đôi bởi 2 PID)
+    ctrl.enforce_once(pol, locked=False, used_today_min=1, now_local=now_ok, on_stop=lambda e, d: stopped.append((e, d)), processes=[])
+    assert stopped == [("video.exe", 70), ("video.exe", 50)]
+    assert ctrl.group_used_min()["fun"] == 2
+
+    # Mở lại khi đã chạm hạn mức nhóm 2 phút -> bị chặn tự động
+    blocked = ctrl.enforce_once(pol, locked=False, used_today_min=2, now_local=now_ok, processes=_procs())
+    assert len(blocked) == 2 and blocked[0] == ("video.exe", "group_limit")
+    assert terminated[0] == 2
+
+
+def test_daily_state_persistence_and_safe_rollover():
+    tmp_dir = Path(tempfile.mkdtemp())
+    st = LocalStore(tmp_dir / "agent.db")
+    st.save_daily_state("2026-12-10", used_sec=1500.5, extra_min=20, locked=True, locked_by_quota=True, group_sec={"fun": 600.0})
+    loaded = st.load_daily_state("2026-12-10")
+    assert loaded["used_sec"] == 1500.5 and loaded["extra_min"] == 20 and loaded["group_sec"]["fun"] == 600.0
+    next_day = st.load_daily_state("2026-12-11")
+    assert next_day["used_sec"] == 0.0 and next_day["extra_min"] == 0 and not next_day["locked"]
+    st.close()
+
+    # Bước qua 00:00 hợp lệ -> phát day_rollover và reset giờ
+    t0 = dt.datetime(2026, 12, 10, 23, 59, 30).timestamp()
+    mono = [10.0]
+    wall = [t0]
+    tr = ScreenTimeTracker(monotonic_fn=lambda: mono[0], wall_fn=lambda: wall[0], idle_fn=lambda: 0.0, initial_used_sec=3000.0)
+    mono[0] += 60.0
+    wall[0] += 60.0  # 00:00:30 ngày hôm sau
+    evs = tr.tick(locked=False, daily_limit_min=120)
+    assert any(t == "day_rollover" for t, _ in evs)
+    assert int(tr.used_today_sec) == 60
+
+
+def test_dns_limit_and_locked_enforcement():
+    cat = load_catalog()
+    pol = {
+        "web": {"entertainment": "limit", "education": "allow", "inappropriate": "block"},
+        "safesearch": True,
+        "exempt": ["olm.vn"],
+    }
+    open_state = {"locked": False, "daily_exhausted": False, "fun_blocked": False}
+    assert decide_domain("www.youtube.com", pol, cat, open_state)[0] == "safesearch"
+    assert decide_domain("netflix.com", pol, cat, open_state) == ("allow", "entertainment")
+
+    fun_out = {"locked": False, "daily_exhausted": False, "fun_blocked": True}
+    assert decide_domain("www.youtube.com", pol, cat, fun_out) == ("block", "entertainment_limit")
+    assert decide_domain("netflix.com", pol, cat, fun_out) == ("block", "entertainment_limit")
+    assert decide_domain("khanacademy.org", pol, cat, fun_out) == ("allow", "education")
+
+    locked_state = {"locked": True, "daily_exhausted": True, "fun_blocked": True}
+    assert decide_domain("khanacademy.org", pol, cat, locked_state) == ("block", "device_locked")
+    assert decide_domain("111.gov.vn", pol, cat, locked_state) == ("allow", "nt6_exempt")
+    assert decide_domain("hcmus.edu.vn", pol, cat, locked_state) == ("allow", "nt6_exempt")
+    assert decide_domain("olm.vn", pol, cat, locked_state) == ("allow", "parent_exempt")
+
+
+def test_command_dedup_and_quota_auto_unlock():
+    from agent.service import AgentRunner
+
+    tmp_dir = Path(tempfile.mkdtemp())
+    runner = AgentRunner(data_dir=tmp_dir, dns_port=0, ipc_port=0)
+    try:
+        runner.policy = {"daily_limit_min": 60, "web": {}, "apps": [], "safesearch": True, "exempt": []}
+        runner.tracker.used_today_sec = 3600.0
+        runner.locked = True
+        runner._locked_by_quota = True
+
+        cmd = {"cmd_id": 99, "type": "add_time", "minutes": 15}
+        runner._apply_command(cmd)
+        runner._apply_command(cmd)  # Gửi trùng qua cả WS lẫn Heartbeat không được cộng đôi
+        assert runner.extra_min == 15
+        assert not runner.locked
+    finally:
+        runner.stop()

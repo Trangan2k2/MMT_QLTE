@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+from pathlib import Path
 import secrets
 import sys
 import threading
@@ -25,27 +26,91 @@ class AgentRunner:
         dns_port: int = 53,
         ipc_port: int = LOCAL_IPC_PORT,
     ):
-        self.store = LocalStore(data_dir / "agent.db")
+        self.data_dir = Path(data_dir)
+        self.store = LocalStore(self.data_dir / "agent.db")
         self.net = AgentNetClient(server_url, self.store)
-        self.apps = AppController()
-        self.tracker = ScreenTimeTracker()
+
+        dstate = self.store.load_daily_state(dt.date.today().isoformat())
+        self.tracker = ScreenTimeTracker(initial_used_sec=dstate["used_sec"])
+        self.apps = AppController(initial_group_sec=dstate["group_sec"])
+        self.locked = bool(dstate["locked"])
+        self._locked_by_quota = bool(dstate["locked_by_quota"])
+        self.extra_min = int(dstate["extra_min"])
+
         self.ipc_token = self.store.get_kv("ipc_token") or secrets.token_hex(16)
         self.store.set_kv("ipc_token", self.ipc_token)
-        self.locked = False
-        self.extra_min = 0
         self.pending_acks: list[int] = []
+        self._applied_cmd_ids: set[int] = set()
+        self._state_lock = threading.RLock()
         self.policy: dict = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
         self.stop_event = threading.Event()
         self.dns = DNSProxyServer(
             get_policy=lambda: self.policy,
             on_event=self._on_dns_event,
+            get_runtime_state=self._dns_runtime_state,
             listen_port=dns_port,
         )
         self.ipc_port = ipc_port
         self._ipc_srv: ThreadingHTTPServer | None = None
 
+    @property
+    def bound_ipc_port(self) -> int:
+        return self._ipc_srv.server_address[1] if self._ipc_srv else self.ipc_port
+
+    def _persist_daily_state(self):
+        self.store.save_daily_state(
+            day_iso=self.tracker.current_day.isoformat(),
+            used_sec=self.tracker.used_today_sec,
+            extra_min=self.extra_min,
+            locked=self.locked,
+            locked_by_quota=self._locked_by_quota,
+            group_sec=self.apps.group_used_sec,
+        )
+
+    def _dns_runtime_state(self) -> dict:
+        now_local = dt.datetime.now()
+        used_min = int(self.tracker.used_today_sec // 60)
+        daily_lim = self.policy.get("daily_limit_min", 0) + self.extra_min
+        daily_exhausted = daily_lim > 0 and used_min >= daily_lim
+        fun_blocked = not self.apps.slot_allowed(self.policy, now_local)
+        fun_grp = self.policy.get("groups", {}).get("fun")
+        if fun_grp and not fun_blocked:
+            hm = now_local.strftime("%H:%M")
+            if fun_grp["days"][now_local.weekday()] != "1" or not (fun_grp["start"] <= hm < fun_grp["end"]):
+                fun_blocked = True
+            else:
+                flim = fun_grp.get("limit_min", 0)
+                fused = int(self.apps.group_used_sec.get("fun", 0.0) // 60)
+                if flim > 0 and fused >= flim:
+                    fun_blocked = True
+        return {
+            "locked": self.locked,
+            "daily_exhausted": daily_exhausted,
+            "fun_blocked": fun_blocked,
+        }
+
+    def sync_policy_now(self) -> bool:
+        try:
+            new_pol = self.net.fetch_and_verify_policy()
+        except Exception:
+            return False
+        if new_pol:
+            with self._state_lock:
+                self.policy = new_pol
+            return True
+        return False
+
     def _on_dns_event(self, ev_type: str, subject: str, _detail: str):
         self.store.enqueue_event(make_event_id(), ev_type, subject=subject, policy_id=self.policy.get("version"))
+
+    def _on_app_stop(self, exe: str, duration_sec: int):
+        self.store.enqueue_event(
+            make_event_id(),
+            "app_stop",
+            subject=exe,
+            duration_sec=duration_sec,
+            policy_id=self.policy.get("version"),
+        )
 
     def _start_ipc(self):
         runner = self
@@ -63,6 +128,7 @@ class AgentRunner:
                     body = json.dumps({
                         "used_min": int(runner.tracker.used_today_sec // 60),
                         "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
+                        "group_used_min": runner.apps.group_used_min(),
                         "locked": runner.locked,
                         "policy_version": runner.policy.get("version", 0),
                         "queued": len(runner.store.peek_events(200)),
@@ -71,6 +137,9 @@ class AgentRunner:
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
 
             def do_POST(self):
                 if self.headers.get("X-IPC-Token") != runner.ipc_token:
@@ -80,32 +149,56 @@ class AgentRunner:
                 ln = int(self.headers.get("Content-Length", "0"))
                 data = json.loads(self.rfile.read(ln) or b"{}")
                 if self.path == "/request":
-                    runner.net.send_request(
+                    res = runner.net.send_request(
                         data.get("kind", "more_time"),
                         data.get("reason", ""),
                         subject=data.get("subject", ""),
                         minutes=int(data.get("minutes", 0)),
                     )
-                    self.send_response(200)
+                    self.send_response(200 if res else 502)
+                    self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(b'{"ok":true}')
+                    self.wfile.write(json.dumps({"ok": bool(res), **(res or {})}).encode())
+                else:
+                    self.send_response(404)
+                    self.end_headers()
 
         self._ipc_srv = ThreadingHTTPServer(("127.0.0.1", self.ipc_port), Handler)
         threading.Thread(target=self._ipc_srv.serve_forever, daemon=True).start()
 
     def _apply_command(self, cmd: dict):
-        cid = cmd.get("cmd_id")
-        ctype = cmd.get("type")
-        if ctype == "lock":
-            self.locked = True
-        elif ctype == "unlock":
-            self.locked = False
-        elif ctype == "add_time":
-            self.extra_min += int(cmd.get("minutes", 0))
-        elif ctype == "wipe_local":
-            self.store.wipe_local()
-        if cid is not None:
-            self.pending_acks.append(int(cid))
+        with self._state_lock:
+            ctype = cmd.get("type")
+            if ctype == "sync_policy":
+                self.sync_policy_now()
+                return
+
+            cid = cmd.get("cmd_id")
+            if cid is not None:
+                cid_int = int(cid)
+                if cid_int in self._applied_cmd_ids:
+                    return
+                self._applied_cmd_ids.add(cid_int)
+                self.pending_acks.append(cid_int)
+
+            if ctype == "lock":
+                self.locked = True
+                self._locked_by_quota = False
+            elif ctype == "unlock":
+                self.locked = False
+                self._locked_by_quota = False
+            elif ctype == "add_time":
+                self.extra_min += int(cmd.get("minutes", 0))
+                total_sec = (self.policy.get("daily_limit_min", 0) + self.extra_min) * 60
+                if self._locked_by_quota and (total_sec <= 0 or self.tracker.used_today_sec < total_sec):
+                    self.locked = False
+                    self._locked_by_quota = False
+            elif ctype == "wipe_local":
+                self.store.wipe_local()
+                self.tracker.used_today_sec = 0.0
+                self.extra_min = 0
+                self.apps.reset_daily()
+            self._persist_daily_state()
 
     def _ws_thread(self):
         import websockets
@@ -120,19 +213,26 @@ class AgentRunner:
                 try:
                     async with websockets.connect(ws_url, additional_headers={"Authorization": f"Bearer {tok}"}) as ws:
                         while not self.stop_event.is_set():
-                            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+                            try:
+                                raw = await asyncio.wait_for(ws.recv(), timeout=30)
+                            except asyncio.TimeoutError:
+                                await ws.ping()
+                                continue
+                            msg = json.loads(raw)
                             self._apply_command(msg)
                             if "cmd_id" in msg:
                                 await ws.send(json.dumps({"ack": msg["cmd_id"]}))
                 except Exception:
+                    self.net.refresh_access_token()
                     await asyncio.sleep(3)
 
         asyncio.run(run_ws())
 
     def run_forever(self):
-        pol, _ = self.net.get_effective_policy()
-        if pol:
-            self.policy = pol
+        if not self.sync_policy_now():
+            pol, _ = self.net.get_effective_policy()
+            if pol:
+                self.policy = pol
         self._start_ipc()
         try:
             self.dns.start()
@@ -141,39 +241,64 @@ class AgentRunner:
         threading.Thread(target=self._ws_thread, daemon=True).start()
 
         last_hb = 0.0
+        last_persist = time.monotonic()
         while not self.stop_event.is_set():
             evs = self.tracker.tick(self.locked, self.policy.get("daily_limit_min", 0), self.extra_min)
             for etype, subj in evs:
+                if etype == "day_rollover":
+                    self.extra_min = 0
+                    self.apps.reset_daily()
+                    if self._locked_by_quota:
+                        self.locked = False
+                        self._locked_by_quota = False
+                    self._persist_daily_state()
+                    continue
                 if etype == "locked":
                     self.locked = True
+                    self._locked_by_quota = True
+                    self._persist_daily_state()
                 self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
 
+            eff_policy = {
+                **self.policy,
+                "daily_limit_min": self.policy.get("daily_limit_min", 0) + self.extra_min
+                if self.policy.get("daily_limit_min", 0) > 0
+                else 0,
+            }
             self.apps.enforce_once(
-                self.policy,
+                eff_policy,
                 locked=self.locked,
                 used_today_min=int(self.tracker.used_today_sec // 60),
                 now_local=dt.datetime.now(),
                 on_block=lambda app, reason: self.store.enqueue_event(
                     make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
                 ),
+                on_stop=self._on_app_stop,
             )
 
             now_m = time.monotonic()
+            if now_m - last_persist >= 10.0:
+                last_persist = now_m
+                self._persist_daily_state()
+
             if now_m - last_hb >= 60.0:
                 last_hb = now_m
+                self.apps.flush_running_apps(self._on_app_stop, min_chunk_sec=60)
+                acks_snapshot = list(self.pending_acks)
                 hb = self.net.heartbeat(
                     self.policy.get("version", 0),
                     int(self.tracker.used_today_sec),
                     "LOCKED" if self.locked else "ALLOWED",
-                    self.pending_acks,
+                    acks_snapshot,
                 )
                 if hb:
-                    self.pending_acks.clear()
+                    for ack_id in acks_snapshot:
+                        if ack_id in self.pending_acks:
+                            self.pending_acks.remove(ack_id)
                     if self.tracker.check_server_drift(hb.get("server_time", "")):
                         self.store.enqueue_event(make_event_id(), "clock_anomaly", subject="server_drift")
                     if hb.get("latest_policy_version", 0) > self.policy.get("version", 0):
-                        if new_pol := self.net.fetch_and_verify_policy():
-                            self.policy = new_pol
+                        self.sync_policy_now()
                     for cmd in hb.get("commands", []):
                         self._apply_command(cmd)
                     self.net.flush_events()
@@ -182,6 +307,8 @@ class AgentRunner:
 
     def stop(self):
         self.stop_event.set()
+        self.apps.flush_running_apps(self._on_app_stop, force=True)
+        self._persist_daily_state()
         self.dns.stop()
         if self._ipc_srv:
             self._ipc_srv.shutdown()
@@ -201,6 +328,7 @@ def main():
         net = AgentNetClient(args.server, store)
         res = net.enroll(args.enroll, fingerprint=f"win-{sys.platform}")
         print("Ghép đôi thành công:", res["child_name"], "device_id=", res["device_id"])
+        store.close()
         return
 
     if args.console:

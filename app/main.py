@@ -263,14 +263,28 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
                 pending=sum(r.status == "pending" for r in reqs), log=log, code=code,
                 WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
 
-def mutate(db, p, request, cid, tab, fn, action="policy_update"):
+live: dict[int, WebSocket] = {}   # thiết bị đang giữ kết nối WebSocket
+
+async def push_device_ws(did: int, payload: dict):
+    if ws := live.get(did):
+        try: await ws.send_json(payload)
+        except Exception: live.pop(did, None)
+
+async def notify_policy_ws(db, cid: int):
+    v = latest(db, cid).version
+    dids = [d.id for d in db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False))]  # noqa: E712
+    for did in dids:
+        await push_device_ws(did, {"type": "sync_policy", "version": v})
+
+async def mutate(db, p, request, cid, tab, fn, action="policy_update"):
     c = own_child(db, p, cid); body = json.loads(latest(db, cid).body); fn(body)
     issue(db, c, body, f"parent:{p.id}", ip(request), action); db.commit()
+    await notify_policy_ws(db, cid)
     return RedirectResponse(f"/children/{cid}?tab={tab}", 303)
 
 @app.post("/children/{cid}/limit")
-def set_limit(cid: int, request: Request, daily: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
-    return mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=min(max(daily, 0), 1440)))
+async def set_limit(cid: int, request: Request, daily: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    return await mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=min(max(daily, 0), 1440)))
 
 @app.post("/children/{cid}/groups")
 async def set_group(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -282,7 +296,7 @@ async def set_group(cid: int, request: Request, p=Depends(parent_of), ok=Depends
     def fn(b):
         if gid not in b["groups"]: raise HTTPException(404)
         b["groups"][gid].update(days=days, start=start, end=end, limit_min=limit)
-    return mutate(db, p, request, cid, "apps", fn)
+    return await mutate(db, p, request, cid, "apps", fn)
 
 @app.post("/children/{cid}/schedule")
 async def set_schedule(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -293,7 +307,7 @@ async def set_schedule(cid: int, request: Request, p=Depends(parent_of), ok=Depe
         if len(row) != 48 or not all(ch in ("0", "1") for ch in row):
             row = "".join("1" if f.get(f"s_{d_idx}_{s_idx}") else "0" for s_idx in range(48))
         matrix.append(row)
-    return mutate(db, p, request, cid, "apps", lambda b: b.update(schedule_matrix=matrix))
+    return await mutate(db, p, request, cid, "apps", lambda b: b.update(schedule_matrix=matrix))
 
 @app.get("/children/{cid}/report.csv")
 def report_csv(cid: int, p=Depends(parent_of), db=Depends(get_db)):
@@ -310,21 +324,21 @@ def report_csv(cid: int, p=Depends(parent_of), db=Depends(get_db)):
                              headers={"Content-Disposition": f'attachment; filename="report_child_{c.id}.csv"'})
 
 @app.post("/children/{cid}/apps/toggle")
-def app_toggle(cid: int, request: Request, exe: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+async def app_toggle(cid: int, request: Request, exe: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     def fn(b):
         for a in b["apps"]:
             if a["exe"] == exe: a["enabled"] = not a["enabled"]
-    return mutate(db, p, request, cid, "apps", fn)
+    return await mutate(db, p, request, cid, "apps", fn)
 
 @app.post("/children/{cid}/apps/add")
-def app_add(cid: int, request: Request, name: str = Form(...), exe: str = Form(...), group: str = Form(...),
-            sha256: str = Form(""), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+async def app_add(cid: int, request: Request, name: str = Form(...), exe: str = Form(...), group: str = Form(...),
+                  sha256: str = Form(""), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     sha256 = sha256.strip().lower()
     if not EXE.match(exe) or (sha256 and not re.match(r"^[0-9a-f]{64}$", sha256)): raise HTTPException(422, "Tên file hoặc mã hash chưa hợp lệ")
     def fn(b):
         if group not in b["groups"]: raise HTTPException(422)
         b["apps"] = [a for a in b["apps"] if a["exe"] != exe] + [dict(name=name.strip()[:40], exe=exe, sha256=sha256, group=group, enabled=True)]
-    return mutate(db, p, request, cid, "apps", fn)
+    return await mutate(db, p, request, cid, "apps", fn)
 
 @app.post("/children/{cid}/web")
 async def set_web(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -333,7 +347,7 @@ async def set_web(cid: int, request: Request, p=Depends(parent_of), ok=Depends(v
         for k, _ in WEB_CATS:
             if f.get("cat_" + k) in ("block", "limit", "allow"): b["web"][k] = f["cat_" + k]
         b["safesearch"] = bool(f.get("safesearch"))
-    return mutate(db, p, request, cid, "web", fn)
+    return await mutate(db, p, request, cid, "web", fn)
 
 @app.post("/children/{cid}/profile")
 def set_profile(cid: int, request: Request, name: str = Form(...), age: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -349,15 +363,16 @@ def make_code(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verif
     return RedirectResponse(f"/children/{cid}?tab=profile&code={code}", 303)
 
 @app.post("/children/{cid}/wipe")
-def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
-    own_child(db, p, cid)
+async def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid); sent = []
     db.execute(delete(Ev).where(Ev.child_id == cid)); db.execute(delete(Req).where(Req.child_id == cid))
     for d in db.scalars(select(Device).where(Device.child_id == cid)):
-        db.add(Command(device_id=d.id, type="wipe_local", created_at=now()))
+        cmd = Command(device_id=d.id, type="wipe_local", created_at=now()); db.add(cmd); db.flush()
+        sent.append((d.id, cmd))
     audit(db, ip(request), f"parent:{p.id}", "data_wiped", f"child:{cid}"); db.commit()
+    for did, cmd in sent:
+        await push_device_ws(did, {"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
     return RedirectResponse(f"/children/{cid}?tab=profile", 303)
-
-live: dict[int, WebSocket] = {}   # thiết bị đang giữ kết nối WebSocket
 
 @app.post("/children/{cid}/command")
 async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time"] = Form(...),
@@ -368,33 +383,37 @@ async def command(cid: int, request: Request, type: Literal["lock", "unlock", "a
         audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}"); sent.append((d.id, cmd))
     db.commit()
     for did, cmd in sent:
-        if ws := live.get(did):
-            try: await ws.send_json({"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
-            except Exception: live.pop(did, None)
+        await push_device_ws(did, {"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
     return RedirectResponse(f"/children/{cid}?tab=remote", 303)
 
 @app.post("/requests/{rid}/answer")
-def answer(rid: int, request: Request, decision: Literal["approve", "deny"] = Form(...), p=Depends(parent_of),
-           ok=Depends(verify_csrf), db=Depends(get_db)):
+async def answer(rid: int, request: Request, decision: Literal["approve", "deny"] = Form(...), p=Depends(parent_of),
+                 ok=Depends(verify_csrf), db=Depends(get_db)):
     r = db.get(Req, rid)
     if not r: raise HTTPException(404)
     c = own_child(db, p, r.child_id)
     if r.status == "pending":
+        new_cmd = None; policy_changed = False
         r.status, r.answered_at = ("approved" if decision == "approve" else "denied"), now()
         if decision == "approve" and r.kind == "more_time":
-            db.add(Command(device_id=r.device_id, type="add_time", minutes=r.minutes or 15, created_at=now()))
+            new_cmd = Command(device_id=r.device_id, type="add_time", minutes=r.minutes or 15, created_at=now())
+            db.add(new_cmd); db.flush()
         if decision == "approve" and r.kind == "open_app":
             body = json.loads(latest(db, c.id).body)
             for a in body["apps"]:
                 if a["exe"].lower() == r.subject.lower(): a["enabled"] = True
-            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update")
+            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
         if decision == "approve" and r.kind == "unblock_domain" and r.subject:
             body = json.loads(latest(db, c.id).body)
             dom = r.subject.lower().strip()
             exempt = body.setdefault("exempt", [])
             if dom not in exempt: exempt.append(dom)
-            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update")
+            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
         audit(db, ip(request), f"parent:{p.id}", f"request_{r.status}", f"child:{c.id}"); db.commit()
+        if new_cmd:
+            await push_device_ws(r.device_id, {"cmd_id": new_cmd.id, "type": new_cmd.type, "minutes": new_cmd.minutes})
+        if policy_changed:
+            await notify_policy_ws(db, c.id)
     return RedirectResponse(f"/children/{c.id}?tab=requests", 303)
 
 # ---------- API cho agent ----------
@@ -490,7 +509,8 @@ async def ws_device(ws: WebSocket):
     with SessionLocal() as db:
         tok = ws.headers.get("authorization", "").removeprefix("Bearer ").strip()
         d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
-        if not d or d.revoked: await ws.close(code=4401); return
+        if not d or d.revoked or (d.token_expires and d.token_expires < now()):
+            await ws.close(code=4401); return
         did = d.id
     await ws.accept(); live[did] = ws
     try:

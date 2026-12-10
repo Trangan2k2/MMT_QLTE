@@ -1,0 +1,21 @@
+# Khóa bí mật & cơ sở dữ liệu runtime
+*.pem
+*.key
+*.db
+*.db-shm
+*.db-wal
+
+# Python bytecode & môi trường ảo
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Dữ liệu cục bộ của Agent & đóng gói
+agent_data/
+OpenGuardKids/
+build/
+dist/
+*.spec

@@ -1,4 +1,4 @@
-"""DNS Proxy cục bộ (127.0.0.1:53) lọc tên miền theo danh mục, SafeSearch, DoH và NT6."""
+"""DNS Proxy cục bộ (127.0.0.1:53) lọc tên miền theo danh mục, hạn mức limit, SafeSearch, DoH và NT6."""
 import json
 import secrets
 import socket
@@ -40,7 +40,12 @@ def classify_domain(domain: str, catalog: dict[str, str]) -> str:
     return catalog[hit] if hit else "unclassified"
 
 
-def decide_domain(domain: str, policy: dict, catalog: dict[str, str]) -> tuple[str, str]:
+def decide_domain(
+    domain: str,
+    policy: dict,
+    catalog: dict[str, str],
+    runtime_state: dict | None = None,
+) -> tuple[str, str]:
     """Trả về (action, detail): action thuộc {'allow', 'block', 'safesearch'}."""
     d = domain.lower().strip(".")
     # 1. NT6: Miễn chặn vĩnh viễn + danh sách exempt của phụ huynh
@@ -54,15 +59,21 @@ def decide_domain(domain: str, policy: dict, catalog: dict[str, str]) -> tuple[s
     if match_domain_suffix(d, DOH_ENDPOINTS):
         return "block", "doh_endpoint"
 
-    # 3. F2: Cưỡng chế SafeSearch / YouTube Restricted Mode
-    if policy.get("safesearch", True) and d in SAFESEARCH_CNAME_MAP:
-        return "safesearch", SAFESEARCH_CNAME_MAP[d]
-
-    # 4. Phân loại 6 nhóm
+    # 3. Phân loại 6 nhóm & kiểm tra trạng thái khóa máy / hạn mức "limit"
     cat = classify_domain(d, catalog)
     rule = policy.get("web", {}).get(cat, "allow")
     if rule == "block":
         return "block", cat
+    if runtime_state:
+        if runtime_state.get("locked"):
+            return "block", "device_locked"
+        if rule == "limit" and (runtime_state.get("daily_exhausted") or runtime_state.get("fun_blocked")):
+            return "block", f"{cat}_limit"
+
+    # 4. F2: Cưỡng chế SafeSearch / YouTube Restricted Mode khi tên miền được phép truy cập
+    if policy.get("safesearch", True) and d in SAFESEARCH_CNAME_MAP:
+        return "safesearch", SAFESEARCH_CNAME_MAP[d]
+
     return "allow", cat
 
 
@@ -115,6 +126,7 @@ class DNSProxyServer:
         get_policy: Callable[[], dict],
         catalog: dict[str, str] | None = None,
         on_event: Callable[[str, str, str], None] | None = None,
+        get_runtime_state: Callable[[], dict] | None = None,
         listen_host: str = "127.0.0.1",
         listen_port: int = 53,
         upstream_host: str = DEFAULT_UPSTREAM_DNS,
@@ -123,6 +135,7 @@ class DNSProxyServer:
         self.get_policy = get_policy
         self.catalog = catalog if catalog is not None else load_catalog()
         self.on_event = on_event
+        self.get_runtime_state = get_runtime_state
         self.listen_host = listen_host
         self.listen_port = listen_port
         self.upstream_host = upstream_host
@@ -141,7 +154,8 @@ class DNSProxyServer:
             return packet
         qname, qtype, _qclass, q_end = parsed
         pol = self.get_policy()
-        action, detail = decide_domain(qname, pol, self.catalog)
+        rstate = self.get_runtime_state() if self.get_runtime_state else None
+        action, detail = decide_domain(qname, pol, self.catalog, runtime_state=rstate)
         sld = second_level_domain(qname)
 
         if action == "block":

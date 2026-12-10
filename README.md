@@ -1,41 +1,63 @@
-# Người Bạn Đồng Hành — server và dashboard
+# Người Bạn Đồng Hành (OpenGuard Kids) — Server, Dashboard & Endpoint Agent
 
-## Chạy thử
-```
-pip install -r requirements.txt
+Hệ thống quản lý, đồng hành và bảo vệ trẻ em trên máy tính theo định hướng **minh bạch, đồng thuận (anti-stalkerware)** và **tối thiểu hóa dữ liệu**.
+
+## 1. Khởi chạy Server & Dashboard
+
+```bash
+pip install -r requirements.txt -r agent/requirements.txt
+python scripts/seed_demo.py          # (Tùy chọn) Tạo tài khoản mẫu phuhuynh@demo.vn / matkhau-demo-123
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
-Mở `http://localhost:8000`, tạo tài khoản phụ huynh, thêm bé, vào «Hồ sơ & Độ tuổi» để lấy mã ghép đôi.
-Dùng HTTPS thật (reverse proxy hoặc `--ssl-keyfile/--ssl-certfile`) và đặt `OGK_SECURE=1` khi triển khai.
-Khóa ký chính sách tự sinh ở `ogk_ed25519.pem` lần chạy đầu. Giữ file này bí mật.
 
-Biến môi trường: `OGK_DB`, `OGK_KEY`, `OGK_TZ_HOURS` (mặc định 7), `OGK_SECURE`.
+- Mở `http://localhost:8000`, đăng nhập hoặc tạo tài khoản phụ huynh, thêm hồ sơ bé, vào **«Hồ sơ & Độ tuổi»** để lấy mã ghép đôi 8 ký tự.
+- Khi triển khai thực tế: chạy sau HTTPS (reverse proxy hoặc `--ssl-keyfile/--ssl-certfile`) và đặt `OGK_SECURE=1`.
+- Khóa ký chính sách tự sinh tại `ogk_ed25519.pem` ở lần chạy đầu (đã được loại khỏi Git qua `.gitignore` — giữ bí mật file này).
+- Biến môi trường Server: `OGK_DB`, `OGK_KEY`, `OGK_TZ_HOURS` (mặc định `7`), `OGK_SECURE`.
 
-## Demo hai người (phụ huynh và bé)
-1. Máy phụ huynh chạy server (`--host 0.0.0.0 --port 8000`). Xem IP bằng `ipconfig` (dòng IPv4).
-2. Phụ huynh: vào `http://localhost:8000`, tạo tài khoản, thêm bé, thêm vài ứng dụng ở tab «Ứng dụng & Khung giờ», rồi tạo mã ở tab «Hồ sơ & Độ tuổi».
-3. Bé: trên máy khác cùng mạng mở `http://<IPv4 máy phụ huynh>:8000/kid`, nhập mã, tick đồng ý.
-4. Bé gửi yêu cầu hoặc bấm «Ghi nhận» ở mục mô phỏng. Phụ huynh duyệt, cộng giờ hoặc khóa máy, trang của bé tự cập nhật sau vài giây.
+## 2. Chạy Endpoint Agent & Giao diện Tray trên máy của bé (Windows 10/11)
 
-Windows Firewall có thể hỏi cho phép Python truy cập mạng: chọn Allow (mạng riêng). Wi-Fi công cộng hoặc của trường thường chặn
-các máy nói chuyện với nhau, khi đó dùng điểm phát Wi-Fi từ điện thoại.
+```powershell
+# Đặt thư mục dữ liệu cục bộ nếu không chạy quyền Administrator
+$env:OGK_AGENT_DIR = ".\agent_data"
 
-## Kiểm thử
-`python -m pytest tests`
+# Bước 1: Ghép đôi một lần bằng mã 8 ký tự
+python -m agent.service --server http://<IP_SERVER>:8000 --enroll <MA_8_KY_TU>
 
-## API cho agent (Bearer token cấp lúc ghép đôi)
-| Endpoint | Việc |
+# Bước 2: Chạy Agent (dùng cổng 53 khi chạy quyền Admin, hoặc 5353 khi test user thường)
+python -m agent.service --server http://<IP_SERVER>:8000 --console --dns-port 5353
+
+# Bước 3: Mở giao diện minh bạch cho trẻ ở cửa sổ khác
+python -m agent.tray_ui --data-dir .\agent_data
+```
+
+## 3. Demo nhanh hai vai trò trên trình duyệt (không cần máy thứ hai)
+
+1. Phụ huynh vào `http://localhost:8000`, thêm ứng dụng ở tab **«Ứng dụng & Khung giờ»**, tạo mã ở tab **«Hồ sơ & Độ tuổi»**.
+2. Mở tab ẩn danh vào `http://localhost:8000/kid`, nhập mã ghép đôi và tick đồng ý.
+3. Bé gửi yêu cầu hoặc bấm **«Ghi nhận»** ở mục mô phỏng; Phụ huynh duyệt, cộng giờ hoặc khóa máy — trạng thái tự đồng bộ sau vài giây.
+
+## 4. Kiểm thử tự động
+
+```bash
+python -m pytest -v tests
+```
+
+## 5. Giao thức API cho Agent
+
+| Endpoint | Chức năng |
 |---|---|
-| POST /api/device/enroll | Ghép đôi bằng mã 8 ký tự, trả token và khóa công khai Ed25519 |
-| POST /api/device/heartbeat | Mỗi 60 giây, nhận lệnh đang chờ, gửi ack |
-| GET /api/device/policy | Chính sách đã ký Ed25519 trên JSON chuẩn hóa (khóa sắp xếp, không khoảng trắng) |
-| POST /api/device/events | Lô tối đa 200 sự kiện, trùng `event_id` bị bỏ qua |
-| POST /api/device/requests | Bé xin thêm giờ hoặc xin mở app |
-| GET /api/device/me/report, /me/audit | Bé tự xem báo cáo và nhật ký đổi luật |
-| WS /ws/device | Lệnh khẩn đẩy tới agent, agent gửi `{"ack": id}` |
+| `POST /api/device/enroll` | Ghép đôi bằng mã 8 ký tự dùng 1 lần, cấp Access Token (15 phút), Refresh Token và khóa công khai Ed25519 |
+| `POST /api/device/refresh` | Xoay vòng cặp Access Token & Refresh Token khi hết hạn |
+| `POST /api/device/heartbeat` | Định kỳ mỗi 60 giây: đồng bộ phiên bản luật, kiểm tra lệch giờ hệ thống, nhận lệnh dự phòng & gửi `acks` |
+| `GET /api/device/policy` | Tải chính sách JSON chuẩn hóa kèm chữ ký số **Ed25519** |
+| `POST /api/device/events` | Gửi lô tối đa 200 sự kiện (idempotent theo `event_id`; từ chối URL đầy đủ theo NT2) |
+| `POST /api/device/requests` | Bé gửi yêu cầu `more_time`, `open_app`, hoặc `unblock_domain` |
+| `GET /api/device/me/report`, `/me/audit` | Bé xem lại đúng báo cáo thời lượng và nhật ký thay đổi luật của mình (NT5) |
+| `WS /ws/device` | Đẩy tức thời (`< 1s`) lệnh `lock`, `unlock`, `add_time`, `wipe_local` và tín hiệu `sync_policy` |
 
-`subject` của sự kiện chỉ nhận tên file hoặc tên miền, URL đầy đủ bị từ chối (NT2).
+## 6. Tài liệu kỹ thuật trong `docs/`
 
-## Chưa làm trong bản này
-2FA (TOTP), phần mềm agent thật trên Windows (trang `/kid` đóng vai agent để demo), chữ ký nhà phát hành của app,
-đẩy yêu cầu đã duyệt qua WebSocket (hiện đi qua heartbeat), tách bảng catalog tên miền và app.
+- `docs/ARCHITECTURE.md`: Kiến trúc chi tiết, luồng dữ liệu, cơ chế đồng bộ đa luồng và sổ theo dõi nợ kỹ thuật.
+- `docs/THREATMODEL.md`: Phân tích mối đe dọa STRIDE & checklist OWASP ASVS.
+- `docs/PRIVACY.md`: Chính sách tối thiểu hóa dữ liệu (lưu tối đa 90 ngày) & bản giải thích dành cho trẻ em.
