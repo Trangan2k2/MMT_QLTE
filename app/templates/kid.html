@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Máy của em · Người Bạn Đồng Hành{% endblock %}
+{% block body %}<div class="shell" style="max-width:720px;margin-top:4vh">
+
+{% if mode == "pair" %}
+<h1>Ghép đôi máy của em</h1>
+<p class="mute">Nhập mã 8 ký tự do bố mẹ đưa. Mã chỉ dùng một lần trong 10 phút.</p>
+{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<form class="card" method="post" action="/kid/pair">
+ <input name="code" placeholder="Mã ghép đôi" required maxlength="8" autocomplete="off" style="text-transform:uppercase;letter-spacing:.25em;font-size:1.2rem">
+ <input name="name" value="Máy của em" maxlength="40" aria-label="Tên máy">
+ <div class="note"><b>Phần mềm sẽ ghi lại:</b> tên ứng dụng em dùng và tổng số phút, tên miền cấp hai của trang web (ví dụ youtube.com).<br>
+ <b>Phần mềm không ghi:</b> nội dung em làm, ảnh màn hình, tin nhắn, đường dẫn đầy đủ của trang web.<br>
+ Em luôn thấy biểu tượng của phần mềm, và xem được đúng những gì bố mẹ xem.</div>
+ <label><input type="checkbox" name="agree" required style="width:1.2rem;height:1.2rem"> Em đã đọc và đồng ý ghép đôi máy này.</label>
+ <button class="btn">Ghép đôi</button>
+</form>
+
+{% else %}
+<h1>Chào {{ child.name }}</h1>
+<p class="mute">Đây là trang của em. Em xem được mình đã dùng máy thế nào và bố mẹ đã đặt luật gì.</p>
+
+{% if locked %}<p class="err" role="alert"><b>Máy đang bị phụ huynh khóa.</b> Em có thể nhắn xin ở phần «Gửi yêu cầu» bên dưới.</p>{% endif %}
+{% set msgs = {"sent": ("ok", "Đã gửi yêu cầu cho phụ huynh."), "used": ("ok", "Đã ghi nhận thời gian sử dụng."),
+  "locked": ("bad", "Máy đang bị khóa, chưa dùng được app này."), "disabled": ("bad", "App này đang bị chặn."),
+  "closed": ("bad", "Chưa đến giờ hoặc đã hết hạn mức của nhóm này."), "limit": ("bad", "Em sẽ vượt giới hạn hôm nay nếu dùng thêm.")} %}
+{% if m in msgs %}<p class="{{ 'note' if msgs[m][0] == 'ok' else 'err' }}" role="status">{{ msgs[m][1] }}</p>{% endif %}
+
+<div class="card"><p class="mute small">Hôm nay em đã dùng</p>
+ <p class="num">{{ st.used_today|hm }} <small>/ {{ limit|hm }}{% if extra %} · đã gồm {{ extra }} phút phụ huynh cộng thêm{% endif %}</small></p>
+ <div class="meter"><i style="width:{{ [st.used_today * 100 // (limit or 1), 100]|min }}%"></i></div></div>
+
+<div class="card"><h2>Giờ được phép hôm nay</h2>
+{% for g in gs %}<div class="row"><div class="grow"><b>{{ g.name }}</b>
+ <p class="mute small">{{ g.start }}–{{ g.end }}{% if g.limit_min %} · tối đa {{ g.limit_min }} phút/ngày{% endif %}</p>
+ <div class="strip" role="img" aria-label="{{ g.name }} {{ g.start }} đến {{ g.end }}"><i style="left:{{ g.s }}%;width:{{ g.w }}%"></i><b style="left:{{ nowpct }}%"></b></div></div>
+ <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}</div>
+
+{% if notes %}<div class="card"><h2>Thông báo từ phụ huynh</h2>
+{% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
+
+<div class="card"><h2>Gửi yêu cầu cho phụ huynh</h2>
+ <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="more_time">
+  <b>Xin thêm giờ</b><input type="number" name="minutes" value="20" min="5" max="120" aria-label="Số phút"> phút
+  <input name="reason" placeholder="Lý do của em" required maxlength="200" style="flex:1;min-width:160px"><button class="btn">Gửi</button></form>
+  <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="open_app">
+  <b>Xin mở app</b><select name="subject" aria-label="Ứng dụng">{% for a in pol.apps %}<option value="{{ a.exe }}">{{ a.name }}</option>{% endfor %}</select>
+  <input name="reason" placeholder="Lý do của em" required maxlength="200" style="flex:1;min-width:160px"><button class="btn">Gửi</button></form>
+ <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="unblock_domain">
+  <b>Trang bị chặn nhầm</b><input name="subject" placeholder="tên-miền.com" required maxlength="100">
+  <input name="reason" placeholder="Lý do của em" required maxlength="200" style="flex:1;min-width:160px"><button class="btn">Gửi</button></form>
+ {% for r in reqs %}<div class="row"><div class="grow"><b>{{ "Xin thêm " ~ r.minutes ~ " phút" if r.kind == "more_time" else ("Xin mở trang " ~ r.subject if r.kind == "unblock_domain" else "Xin mở " ~ r.subject) }}</b><p class="mute small">“{{ r.reason }}”</p></div>
+  <span class="tag {{ 'on' if r.status == 'approved' else 'warn' if r.status == 'pending' else 'off' }}">{{ "Đã duyệt" if r.status == "approved" else "Đang chờ" if r.status == "pending" else "Chưa được duyệt" }}</span></div>{% endfor %}</div>
+
+<div class="card"><h2>Phần mềm ghi nhận gì về em</h2>
+ <p class="mute">Chỉ tên ứng dụng, tổng số phút và tên miền cấp hai. Không ghi nội dung em làm, không chụp màn hình. Dữ liệu tự xóa sau 90 ngày.</p>
+ {% if st.top %}<h2 style="margin-top:1rem">Em dùng nhiều nhất tuần này</h2>{% for t in st.top[:4] %}<div class="row"><span class="grow">{{ t.name }}</span><b>{{ t.min|hm }}</b></div>{% endfor %}{% endif %}</div>
+
+<div class="card"><h2>Bố mẹ đã đổi luật gần đây</h2>
+{% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% else %}<p class="mute">Chưa có thay đổi nào.</p>{% endfor %}</div>
+
+{% if pol.apps %}<form class="card" method="post" action="/kid/simulate"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <h2>Mô phỏng hoạt động (chỉ để demo)</h2>
+ <p class="mute small">Khi có phần mềm agent trên máy thật, việc này tự động. Ở đây em bấm để giả lập vừa dùng một app, phụ huynh sẽ thấy số liệu trên dashboard.</p>
+ <div class="row" style="border:0"><select name="exe" aria-label="Ứng dụng">{% for a in pol.apps %}<option value="{{ a.exe }}">{{ a.name }}</option>{% endfor %}</select>
+ <input type="number" name="minutes" value="15" min="1" max="120" aria-label="Số phút"> phút <button class="btn ghost">Ghi nhận</button></div></form>{% endif %}
+
+<script>
+const csrf = "{{ csrf }}", rev0 = "{{ rev }}";
+setInterval(async () => {
+  try { const r = await fetch("/kid/state", {method: "POST", headers: {"x-csrf": csrf}});
+        if ((await r.json()).rev !== rev0) location.reload(); } catch (e) {}
+}, 3000);
+</script>
+{% endif %}
+</div>{% endblock %}

@@ -1,0 +1,21 @@
+# Mô hình Mối đe dọa (THREATMODEL.md) — STRIDE & ASVS
+
+## 1. Bảng phân tích STRIDE (8 mối đe dọa)
+
+| # | Loại STRIDE | Kịch bản đe dọa | Biện pháp đối phó trong mã nguồn |
+|---|---|---|---|
+| 1 | **Spoofing** | Kẻ tấn công giả mạo máy chủ gửi chính sách giả cho Agent | Chính sách JSON chuẩn hóa được ký số **Ed25519** (`ogk_ed25519.pem`); Agent xác thực chữ ký trước khi lưu/áp dụng (`verify_policy_signature`). |
+| 2 | **Tampering** | **Chính trẻ là người tấn công**: chỉnh lùi đồng hồ hệ thống để kéo dài giờ chơi | `ScreenTimeTracker` dùng `time.monotonic()` để đếm giờ và đối chiếu `server_time` mỗi heartbeat, phát hiện `clock_anomaly`. |
+| 3 | **Tampering** | **Chính trẻ là người tấn công**: đổi tên `game.exe` thành `notepad.exe` hoặc dùng DoH để vượt lọc DNS | `AppController` đối chiếu **SHA-256** của file thực thi; `DNSProxyServer` chặn danh sách điểm cuối **DoH** (`DOH_ENDPOINTS`) bằng `NXDOMAIN`. |
+| 4 | **Repudiation** | Phụ huynh hoặc trẻ phủ nhận việc thay đổi luật hoặc gửi yêu cầu | Mọi thay đổi chính sách, lệnh từ xa, ghép đôi và xóa dữ liệu đều ghi vào `audit_log` (ai, lúc nào, IP, giá trị cũ/mới) và hiển thị công khai (NT5). |
+| 5 | **Information Disclosure** | Lộ dữ liệu riêng tư (URL đầy đủ, truy cập chéo hồ sơ gia đình khác - IDOR) | Regex `subject` ở `EventIn` từ chối URL đầy đủ (`422`); `own_child()` luôn lọc `Child.parent_id == p.id` ở tầng truy vấn SQL. |
+| 6 | **Denial of Service** | Brute-force đăng nhập, spam ghép đôi hoặc gửi hàng loạt yêu cầu/sự kiện | Rate-limit theo IP/thiết bị (`rate()`), khóa tài khoản 15 phút sau 5 lần đăng nhập sai, giới hạn lô tối đa 200 sự kiện. |
+| 7 | **Elevation of Privilege** | Chiếm quyền phiên đăng nhập phụ huynh hoặc CSRF từ trang độc hại | Mật khẩu băm `scrypt`, cookie `HttpOnly` + `SameSite=Lax` (+ `Secure` khi HTTPS), kiểm tra CSRF token cho mọi POST. |
+| 8 | **Abuse / Stalkerware** | **Sản phẩm bị lạm dụng để theo dõi người lớn (stalkerware)** | Không có chế độ ẩn: Tray UI bắt buộc hiển thị (NT1), ghép đôi cần mã 8 ký tự + tick đồng ý, dữ liệu tối thiểu (NT2), tự xóa sau 90 ngày, có nút xóa sạch dữ liệu. |
+
+## 2. Checklist OWASP ASVS (Mức cơ bản)
+- [x] **V2 Xác thực**: `scrypt` (N=16384, r=8, p=1), mật khẩu ≥ 10 ký tự, khóa tạm sau 5 lần sai, rate-limit.
+- [x] **V3 Quản lý phiên**: Token ngẫu nhiên 256-bit (`secrets.token_urlsafe(32)`), lưu SHA-256 hash trong DB, cookie `HttpOnly` + `SameSite=Lax`, hủy phiên khi logout.
+- [x] **V4 Kiểm soát truy cập**: `own_child()` chống IDOR ở tầng truy vấn, phân tách `parent_of` và `dev_auth` / `kid_of`, token thiết bị hết hạn 15 phút + refresh token.
+- [x] **V5 Kiểm tra đầu vào**: Pydantic validation (`EventIn`, `ReqIn`), regex chống URL đầy đủ, parameterized queries của SQLAlchemy.
+- [x] **V6 Mã hóa**: Ed25519 cho toàn vẹn chính sách, SHA-256 cho token/mã ghép đôi/hash file `.exe`.

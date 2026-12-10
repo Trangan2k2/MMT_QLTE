@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}<div class="shell">
+<h1>Gia đình của bạn</h1>
+{% for k in kids %}<p class="card"><a href="/children/{{ k.id }}"><b>{{ k.name }}</b></a> <span class="mute">· {{ k.age }} tuổi</span></p>
+{% else %}<p class="mute">Chưa có bé nào. Nhập tên và tuổi để bắt đầu.</p>{% endfor %}
+<form class="card" method="post" action="/children"><input type="hidden" name="csrf" value="{{ csrf }}">
+<h2>Thêm bé</h2><input name="name" placeholder="Tên bé" required maxlength="40">
+<input name="age" type="number" min="3" max="17" placeholder="Tuổi" required><button class="btn">Thêm bé</button></form>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Đăng xuất</button></form>
+</div>{% endblock %}

@@ -1,0 +1,593 @@
+import os, re, json, base64, hashlib, secrets, asyncio, datetime as dt
+from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
+from typing import Literal
+from fastapi import FastAPI, Depends, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Header
+from fastapi.responses import RedirectResponse, PlainTextResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+from sqlalchemy import select, delete
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization as ser
+from .models import (Base, engine, SessionLocal, now, Parent, UserSession, Child, Device,
+                     EnrollCode, Policy, Ev, Req, Command, Audit)
+
+Base.metadata.create_all(engine)
+TZ = dt.timedelta(hours=int(os.getenv("OGK_TZ_HOURS", "7")))   # múi giờ gia đình
+DAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
+WEB_CATS = [("education", "Giáo dục & học liệu"), ("entertainment", "Giải trí"),
+            ("social", "Mạng xã hội"), ("games", "Trò chơi"),
+            ("inappropriate", "Không phù hợp lứa tuổi"), ("unclassified", "Chưa phân loại")]
+HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+EXE = re.compile(r"^[A-Za-z0-9._-]{1,60}$")
+ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+# ---------- tiện ích ----------
+def sha(s): return hashlib.sha256(s.encode()).hexdigest()
+def ip(r): return r.client.host if r.client else "?"
+def canon(d): return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+def hash_pw(pw, salt=None):
+    salt = salt or os.urandom(16)
+    return salt.hex() + ":" + hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+def check_pw(pw, stored):
+    return secrets.compare_digest(hash_pw(pw, bytes.fromhex(stored.split(":")[0])), stored)
+
+def load_key():
+    path = os.getenv("OGK_KEY", "ogk_ed25519.pem")
+    if os.path.exists(path):
+        return ser.load_pem_private_key(open(path, "rb").read(), None)
+    k = Ed25519PrivateKey.generate()
+    with open(path, "wb") as f:
+        f.write(k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    os.chmod(path, 0o600)
+    return k
+KEY = load_key()
+PUB = base64.b64encode(KEY.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)).decode()
+
+_hits = defaultdict(list)
+def rate(key, limit, window=60):
+    t = dt.datetime.now().timestamp()
+    h = [x for x in _hits[key] if t - x < window]
+    if len(h) >= limit: raise HTTPException(429, "Quá nhiều yêu cầu, thử lại sau")
+    _hits[key] = h + [t]
+
+def audit(db, ipaddr, actor, action, target, old=None, new=None):
+    db.add(Audit(ts=now(), actor=actor, ip=ipaddr, action=action, target=target, old=old, new=new))
+
+def default_matrix():
+    row = "0" * 12 + "1" * 30 + "0" * 6   # 06:00–21:00 (48 slot x 30 phút)
+    return [row for _ in range(7)]
+
+def default_policy(age):
+    return {"daily_limit_min": 120,
+            "schedule_matrix": default_matrix(),
+            "groups": {"study": {"name": "Học tập", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 0},
+                       "fun": {"name": "Giải trí", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 60},
+                       "game": {"name": "Game", "days": "0000011", "start": "19:00", "end": "20:00", "limit_min": 60}},
+            "apps": [],
+            "web": {"education": "allow", "entertainment": "limit",
+                    "social": "block" if age < 12 else "limit", "games": "limit",
+                    "inappropriate": "block", "unclassified": "limit" if age < 10 else "allow"},
+            "safesearch": True, "exempt": ["edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"],
+            "owner_note": "Do phụ huynh đặt"}
+
+def latest(db, cid):
+    return db.scalar(select(Policy).where(Policy.child_id == cid).order_by(Policy.version.desc()).limit(1))
+
+def issue(db, child, body, actor, ipaddr, action="policy_update"):
+    old = latest(db, child.id)
+    v = (old.version if old else 0) + 1
+    body = {**body, "version": v, "child_id": child.id, "issued_at": now().isoformat() + "Z"}
+    sig = base64.b64encode(KEY.sign(canon(body))).decode()
+    text = json.dumps(body, ensure_ascii=False)
+    db.add(Policy(child_id=child.id, version=v, body=text, sig=sig, created_at=now()))
+    audit(db, ipaddr, actor, action, f"child:{child.id}", old.body if old else None, text)
+
+def changes(old, new):
+    if not old: return ["tạo mới"]
+    o, n = json.loads(old), json.loads(new)
+    return [k for k in n if k not in ("version", "issued_at") and o.get(k) != n[k]]
+
+def mins(t): h, m = t.split(":"); return int(h) * 60 + int(m)
+
+def group_status(g, used, local):
+    hm = local.strftime("%H:%M")
+    if g["days"][local.weekday()] != "1" or not (g["start"] <= hm < g["end"]): return "Ngoài giờ", "off"
+    if g["limit_min"] > 0:
+        rem = g["limit_min"] - used
+        return ("Hết giờ", "off") if rem <= 0 else (f"Còn {rem}p", "warn")
+    return "Đang mở", "on"
+
+def stats(db, cid, pol):
+    exe = {a["exe"].lower(): a for a in pol["apps"]}
+    today = (now() + TZ).date(); first = today - dt.timedelta(days=6)
+    day, gtoday, gweek, apps, domains = Counter(), Counter(), Counter(), Counter(), Counter()
+    blocked_apps, blocked_domains = 0, 0
+    since = (now() - dt.timedelta(days=8)).isoformat()
+    for e in db.scalars(select(Ev).where(Ev.child_id == cid, Ev.ts >= since)):
+        d = (dt.datetime.fromisoformat(e.ts) + TZ).date()
+        if d < first: continue
+        if e.type == "app_stop":
+            a = exe.get(e.subject.lower()); g = a["group"] if a else "other"
+            day[d] += e.duration_sec; gweek[g] += e.duration_sec
+            apps[(a["name"] if a else e.subject, g)] += e.duration_sec
+            if d == today: gtoday[g] += e.duration_sec
+        elif e.type == "domain_query" and e.subject:
+            domains[e.subject.lower()] += 1
+        elif e.type == "blocked_app":
+            blocked_apps += 1
+        elif e.type == "blocked_domain":
+            blocked_domains += 1
+    days = [first + dt.timedelta(days=i) for i in range(7)]
+    mx = max([day[d] for d in days] + [1]); tot = max(sum(gweek.values()), 1)
+    return dict(
+        used_today=sum(gtoday.values()) // 60, group_today={g: v // 60 for g, v in gtoday.items()},
+        week=[dict(label=DAYS[d.weekday()], min=day[d] // 60, pct=max(round(day[d] * 100 / mx), 3),
+                   weekend=d.weekday() >= 5) for d in days],
+        top=[dict(name=n, group=g, min=v // 60) for (n, g), v in apps.most_common(10)],
+        top_domains=[dict(domain=dom, count=cnt) for dom, cnt in domains.most_common(10)],
+        blocked_apps=blocked_apps, blocked_domains=blocked_domains,
+        share=[dict(group=g, pct=round(v * 100 / tot)) for g, v in gweek.most_common()])
+
+def groups_view(pol, st):
+    local = now() + TZ; gs = []
+    for k, g in pol["groups"].items():
+        used = st["group_today"].get(k, 0); label, cls = group_status(g, used, local)
+        on_today = g["days"][local.weekday()] == "1"
+        gs.append(dict(id=k, **g, used=used, label=label, cls=cls, s=mins(g["start"]) / 14.4,
+                       w=(mins(g["end"]) - mins(g["start"])) / 14.4 if on_today else 0))
+    return gs, (local.hour * 60 + local.minute) / 14.4
+
+def make_device(db, request, code, name, fp, short_lived=True):
+    ec = db.get(EnrollCode, sha(code.strip().upper()))
+    if not ec or ec.used or ec.expires < now(): raise HTTPException(400, "Mã không hợp lệ hoặc đã hết hạn")
+    ec.used = True; tok = secrets.token_urlsafe(32); rtok = secrets.token_urlsafe(32)
+    exp = now() + dt.timedelta(minutes=15) if short_lived else None
+    d = Device(child_id=ec.child_id, name=name, token_hash=sha(tok), refresh_hash=sha(rtok),
+               token_expires=exp, fp_hash=sha(fp)); db.add(d); db.flush()
+    audit(db, ip(request), f"device:{d.id}", "device_enrolled", f"child:{ec.child_id}"); db.commit()
+    return d, tok, rtok
+
+templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
+templates.env.filters["hm"] = lambda m: f"{m // 60}g {m % 60:02d}p" if m >= 60 else f"{m}p"
+def page(request, name, status=200, **ctx):
+    ctx["csrf"] = getattr(request.state, "csrf", "")
+    return templates.TemplateResponse(request, name, ctx, status_code=status)
+
+def get_db():
+    with SessionLocal() as db: yield db
+
+def parent_of(request: Request, db=Depends(get_db)):
+    tok = request.cookies.get("ogk_session")
+    s = db.get(UserSession, sha(tok)) if tok else None
+    if not s or s.expires < now(): raise HTTPException(303, headers={"Location": "/login"})
+    request.state.csrf = s.csrf
+    return db.get(Parent, s.parent_id)
+
+async def verify_csrf(request: Request, p=Depends(parent_of)):
+    form = await request.form()
+    if not secrets.compare_digest(str(form.get("csrf", "")), request.state.csrf):
+        raise HTTPException(403, "CSRF token không hợp lệ")
+
+def own_child(db, p, cid):   # chống IDOR: luôn lọc theo parent_id ở tầng truy vấn
+    c = db.scalar(select(Child).where(Child.id == cid, Child.parent_id == p.id))
+    if not c: raise HTTPException(404)
+    return c
+
+@asynccontextmanager
+async def lifespan(_):
+    async def purge():
+        while True:   # giữ dữ liệu tối đa 90 ngày
+            with SessionLocal() as db:
+                db.execute(delete(Ev).where(Ev.ts < (now() - dt.timedelta(days=90)).isoformat())); db.commit()
+            await asyncio.sleep(6 * 3600)
+    t = asyncio.create_task(purge()); yield; t.cancel()
+
+app = FastAPI(lifespan=lifespan, title="Người Bạn Đồng Hành")
+
+# ---------- đăng nhập ----------
+@app.get("/")
+def root(): return RedirectResponse("/dashboard", 303)
+
+@app.get("/login")
+def login_form(request: Request): return page(request, "login.html")
+
+def start_session(db, p):
+    tok = secrets.token_urlsafe(32)
+    db.add(UserSession(token_hash=sha(tok), parent_id=p.id, csrf=secrets.token_hex(16),
+                       expires=now() + dt.timedelta(hours=12))); db.commit()
+    r = RedirectResponse("/dashboard", 303)
+    r.set_cookie("ogk_session", tok, httponly=True, samesite="lax", secure=os.getenv("OGK_SECURE") == "1", max_age=43200)
+    return r
+
+@app.post("/register")
+def register(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
+    rate("reg:" + ip(request), 5, 3600)
+    email = email.lower().strip()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) or len(password) < 10:
+        return page(request, "login.html", 400, error="Email chưa đúng hoặc mật khẩu ngắn hơn 10 ký tự")
+    if db.scalar(select(Parent).where(Parent.email == email)):
+        return page(request, "login.html", 400, error="Email này đã đăng ký")
+    p = Parent(email=email, pw_hash=hash_pw(password)); db.add(p); db.flush()
+    audit(db, ip(request), f"parent:{p.id}", "register", f"parent:{p.id}"); db.commit()
+    return start_session(db, p)
+
+@app.post("/login")
+def login(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
+    rate("login:" + ip(request), 10)
+    p = db.scalar(select(Parent).where(Parent.email == email.lower().strip()))
+    if p and p.locked_until and p.locked_until > now():
+        return page(request, "login.html", 429, error="Tài khoản tạm khóa 15 phút do nhập sai nhiều lần")
+    if not p or not check_pw(password, p.pw_hash):
+        if p:
+            p.failed += 1
+            if p.failed >= 5: p.locked_until, p.failed = now() + dt.timedelta(minutes=15), 0
+            db.commit()
+        return page(request, "login.html", 401, error="Sai email hoặc mật khẩu")
+    p.failed = 0; db.commit()
+    return start_session(db, p)
+
+@app.post("/logout")
+def logout(request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    db.execute(delete(UserSession).where(UserSession.token_hash == sha(request.cookies["ogk_session"]))); db.commit()
+    r = RedirectResponse("/login", 303); r.delete_cookie("ogk_session"); return r
+
+# ---------- dashboard phụ huynh ----------
+@app.get("/dashboard")
+def dashboard(request: Request, p=Depends(parent_of), db=Depends(get_db)):
+    kids = db.scalars(select(Child).where(Child.parent_id == p.id)).all()
+    if len(kids) == 1: return RedirectResponse(f"/children/{kids[0].id}", 303)
+    return page(request, "dashboard.html", kids=kids, parent=p)
+
+@app.post("/children")
+def add_child(request: Request, name: str = Form(...), age: int = Form(...), p=Depends(parent_of),
+              ok=Depends(verify_csrf), db=Depends(get_db)):
+    c = Child(parent_id=p.id, name=name.strip()[:40] or "Bé", age=min(max(age, 3), 17)); db.add(c); db.flush()
+    issue(db, c, default_policy(c.age), f"parent:{p.id}", ip(request), "create_child"); db.commit()
+    return RedirectResponse(f"/children/{c.id}", 303)
+
+@app.get("/children/{cid}")
+def child_page(cid: int, request: Request, tab: str = "overview", code: str = "", p=Depends(parent_of), db=Depends(get_db)):
+    c = own_child(db, p, cid)
+    pol = json.loads(latest(db, cid).body); st = stats(db, cid, pol)
+    gs, nowpct = groups_view(pol, st)
+    devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
+    online = any(d.last_seen and now() - d.last_seen < dt.timedelta(minutes=3) for d in devs)
+    reqs = db.scalars(select(Req).where(Req.child_id == cid).order_by(Req.id.desc()).limit(30)).all()
+    log = [dict(ts=a.ts + TZ, actor=a.actor, action=a.action, what=changes(a.old, a.new) if a.new else [])
+           for a in db.scalars(select(Audit).where(Audit.target == f"child:{cid}").order_by(Audit.id.desc()).limit(15))]
+    return page(request, "child.html", c=c, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
+                tab=tab, pol=pol, st=st, gs=gs, nowpct=nowpct, devs=devs, online=online, reqs=reqs,
+                pending=sum(r.status == "pending" for r in reqs), log=log, code=code,
+                WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
+
+def mutate(db, p, request, cid, tab, fn, action="policy_update"):
+    c = own_child(db, p, cid); body = json.loads(latest(db, cid).body); fn(body)
+    issue(db, c, body, f"parent:{p.id}", ip(request), action); db.commit()
+    return RedirectResponse(f"/children/{cid}?tab={tab}", 303)
+
+@app.post("/children/{cid}/limit")
+def set_limit(cid: int, request: Request, daily: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    return mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=min(max(daily, 0), 1440)))
+
+@app.post("/children/{cid}/groups")
+async def set_group(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    f = await request.form(); gid = str(f.get("gid", ""))
+    start, end = str(f.get("start", "")), str(f.get("end", ""))
+    if not (HHMM.match(start) and HHMM.match(end) and start < end): raise HTTPException(422, "Khung giờ chưa hợp lệ")
+    days = "".join("1" if f.get(f"d{i}") else "0" for i in range(7))
+    limit = min(max(int(f.get("limit") or 0), 0), 1440)
+    def fn(b):
+        if gid not in b["groups"]: raise HTTPException(404)
+        b["groups"][gid].update(days=days, start=start, end=end, limit_min=limit)
+    return mutate(db, p, request, cid, "apps", fn)
+
+@app.post("/children/{cid}/schedule")
+async def set_schedule(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    f = await request.form()
+    matrix = []
+    for d_idx in range(7):
+        row = str(f.get(f"row_{d_idx}", "")).strip()
+        if len(row) != 48 or not all(ch in ("0", "1") for ch in row):
+            row = "".join("1" if f.get(f"s_{d_idx}_{s_idx}") else "0" for s_idx in range(48))
+        matrix.append(row)
+    return mutate(db, p, request, cid, "apps", lambda b: b.update(schedule_matrix=matrix))
+
+@app.get("/children/{cid}/report.csv")
+def report_csv(cid: int, p=Depends(parent_of), db=Depends(get_db)):
+    c = own_child(db, p, cid)
+    pol = json.loads(latest(db, cid).body); st = stats(db, cid, pol)
+    lines = ["Loai,Ten,Gia_tri"]
+    for t in st["top"]:
+        lines.append(f"App,\"{t['name']}\",{t['min']}m")
+    for dm in st["top_domains"]:
+        lines.append(f"Domain,\"{dm['domain']}\",{dm['count']}")
+    lines.append(f"BlockedApps,7d,{st['blocked_apps']}")
+    lines.append(f"BlockedDomains,7d,{st['blocked_domains']}")
+    return PlainTextResponse("\n".join(lines), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="report_child_{c.id}.csv"'})
+
+@app.post("/children/{cid}/apps/toggle")
+def app_toggle(cid: int, request: Request, exe: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    def fn(b):
+        for a in b["apps"]:
+            if a["exe"] == exe: a["enabled"] = not a["enabled"]
+    return mutate(db, p, request, cid, "apps", fn)
+
+@app.post("/children/{cid}/apps/add")
+def app_add(cid: int, request: Request, name: str = Form(...), exe: str = Form(...), group: str = Form(...),
+            sha256: str = Form(""), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    sha256 = sha256.strip().lower()
+    if not EXE.match(exe) or (sha256 and not re.match(r"^[0-9a-f]{64}$", sha256)): raise HTTPException(422, "Tên file hoặc mã hash chưa hợp lệ")
+    def fn(b):
+        if group not in b["groups"]: raise HTTPException(422)
+        b["apps"] = [a for a in b["apps"] if a["exe"] != exe] + [dict(name=name.strip()[:40], exe=exe, sha256=sha256, group=group, enabled=True)]
+    return mutate(db, p, request, cid, "apps", fn)
+
+@app.post("/children/{cid}/web")
+async def set_web(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    f = await request.form()
+    def fn(b):
+        for k, _ in WEB_CATS:
+            if f.get("cat_" + k) in ("block", "limit", "allow"): b["web"][k] = f["cat_" + k]
+        b["safesearch"] = bool(f.get("safesearch"))
+    return mutate(db, p, request, cid, "web", fn)
+
+@app.post("/children/{cid}/profile")
+def set_profile(cid: int, request: Request, name: str = Form(...), age: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    c = own_child(db, p, cid); c.name, c.age = name.strip()[:40] or c.name, min(max(age, 3), 17)
+    audit(db, ip(request), f"parent:{p.id}", "profile_update", f"child:{cid}"); db.commit()
+    return RedirectResponse(f"/children/{cid}?tab=profile", 303)
+
+@app.post("/children/{cid}/enroll")
+def make_code(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid); code = "".join(secrets.choice(ALPHA) for _ in range(8))
+    db.add(EnrollCode(code_hash=sha(code), child_id=cid, expires=now() + dt.timedelta(minutes=10)))
+    audit(db, ip(request), f"parent:{p.id}", "enroll_code_created", f"child:{cid}"); db.commit()
+    return RedirectResponse(f"/children/{cid}?tab=profile&code={code}", 303)
+
+@app.post("/children/{cid}/wipe")
+def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid)
+    db.execute(delete(Ev).where(Ev.child_id == cid)); db.execute(delete(Req).where(Req.child_id == cid))
+    for d in db.scalars(select(Device).where(Device.child_id == cid)):
+        db.add(Command(device_id=d.id, type="wipe_local", created_at=now()))
+    audit(db, ip(request), f"parent:{p.id}", "data_wiped", f"child:{cid}"); db.commit()
+    return RedirectResponse(f"/children/{cid}?tab=profile", 303)
+
+live: dict[int, WebSocket] = {}   # thiết bị đang giữ kết nối WebSocket
+
+@app.post("/children/{cid}/command")
+async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time"] = Form(...),
+                  minutes: int = Form(15), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid); sent = []
+    for d in db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)):  # noqa: E712
+        cmd = Command(device_id=d.id, type=type, minutes=min(max(minutes, 0), 240), created_at=now()); db.add(cmd); db.flush()
+        audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}"); sent.append((d.id, cmd))
+    db.commit()
+    for did, cmd in sent:
+        if ws := live.get(did):
+            try: await ws.send_json({"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
+            except Exception: live.pop(did, None)
+    return RedirectResponse(f"/children/{cid}?tab=remote", 303)
+
+@app.post("/requests/{rid}/answer")
+def answer(rid: int, request: Request, decision: Literal["approve", "deny"] = Form(...), p=Depends(parent_of),
+           ok=Depends(verify_csrf), db=Depends(get_db)):
+    r = db.get(Req, rid)
+    if not r: raise HTTPException(404)
+    c = own_child(db, p, r.child_id)
+    if r.status == "pending":
+        r.status, r.answered_at = ("approved" if decision == "approve" else "denied"), now()
+        if decision == "approve" and r.kind == "more_time":
+            db.add(Command(device_id=r.device_id, type="add_time", minutes=r.minutes or 15, created_at=now()))
+        if decision == "approve" and r.kind == "open_app":
+            body = json.loads(latest(db, c.id).body)
+            for a in body["apps"]:
+                if a["exe"].lower() == r.subject.lower(): a["enabled"] = True
+            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update")
+        if decision == "approve" and r.kind == "unblock_domain" and r.subject:
+            body = json.loads(latest(db, c.id).body)
+            dom = r.subject.lower().strip()
+            exempt = body.setdefault("exempt", [])
+            if dom not in exempt: exempt.append(dom)
+            issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update")
+        audit(db, ip(request), f"parent:{p.id}", f"request_{r.status}", f"child:{c.id}"); db.commit()
+    return RedirectResponse(f"/children/{c.id}?tab=requests", 303)
+
+# ---------- API cho agent ----------
+def dev_auth(authorization: str = Header(""), db=Depends(get_db)):
+    tok = authorization.removeprefix("Bearer ").strip()
+    d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
+    if not d or d.revoked: raise HTTPException(401, "Thiết bị chưa được xác thực")
+    if d.token_expires and d.token_expires < now(): raise HTTPException(401, "Access token đã hết hạn")
+    return d
+
+class EnrollIn(BaseModel):
+    code: str = Field(max_length=16); fingerprint: str = Field(max_length=200); name: str = Field("Máy của bé", max_length=40)
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=16, max_length=200)
+class HeartbeatIn(BaseModel):
+    policy_version: int = 0; used_today_sec: int = 0; state: str = Field("ALLOWED", max_length=12); acks: list[int] = []
+class EventIn(BaseModel):
+    event_id: str = Field(min_length=8, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    ts: str = Field(max_length=40)
+    type: Literal["app_start", "app_stop", "domain_query", "blocked_app", "blocked_domain", "quota_warning",
+                  "locked", "unlock_request", "override_granted", "clock_anomaly", "agent_stopped"]
+    subject: str = Field("", max_length=100, pattern=r"^[A-Za-z0-9._-]*$")   # chỉ tên file hoặc tên miền, không URL (NT2)
+    duration_sec: int = Field(0, ge=0, le=86400); policy_id: int | None = None
+class EventsIn(BaseModel):
+    events: list[EventIn] = Field(max_length=200)
+class ReqIn(BaseModel):
+    kind: Literal["more_time", "open_app", "unblock_domain"]
+    subject: str = Field("", max_length=100, pattern=r"^[A-Za-z0-9._-]*$")
+    reason: str = Field("", max_length=200); minutes: int = Field(0, ge=0, le=120)
+
+@app.post("/api/device/enroll")
+def enroll(request: Request, b: EnrollIn, db=Depends(get_db)):
+    rate("enroll:" + ip(request), 10, 600)
+    d, tok, rtok = make_device(db, request, b.code, b.name, b.fingerprint, short_lived=True)
+    return {"device_id": d.id, "token": tok, "refresh_token": rtok, "expires_in": 900,
+            "pubkey": PUB, "child_name": db.get(Child, d.child_id).name}
+
+@app.post("/api/device/refresh")
+def refresh_token(b: RefreshIn, db=Depends(get_db)):
+    d = db.scalar(select(Device).where(Device.refresh_hash == sha(b.refresh_token), Device.revoked == False))  # noqa: E712
+    if not d: raise HTTPException(401, "Refresh token không hợp lệ")
+    tok, rtok = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    d.token_hash, d.refresh_hash, d.token_expires = sha(tok), sha(rtok), now() + dt.timedelta(minutes=15)
+    db.commit()
+    return {"token": tok, "refresh_token": rtok, "expires_in": 900}
+
+@app.post("/api/device/heartbeat")
+def heartbeat(b: HeartbeatIn, d=Depends(dev_auth), db=Depends(get_db)):
+    d.last_seen = now()
+    for cid in b.acks:
+        c = db.get(Command, cid)
+        if c and c.device_id == d.id: c.status = "done"
+    cmds = db.scalars(select(Command).where(Command.device_id == d.id, Command.status == "pending")).all()
+    v = latest(db, d.child_id).version; db.commit()
+    return {"latest_policy_version": v, "server_time": now().isoformat() + "Z",
+            "commands": [{"cmd_id": c.id, "type": c.type, "minutes": c.minutes} for c in cmds]}
+
+@app.get("/api/device/policy")
+def get_policy(d=Depends(dev_auth), db=Depends(get_db)):
+    p = latest(db, d.child_id)
+    return {"policy": json.loads(p.body), "sig": p.sig, "kid": "key-1", "pubkey": PUB}
+
+@app.post("/api/device/events")
+def ingest(b: EventsIn, d=Depends(dev_auth), db=Depends(get_db)):
+    rows = []
+    for e in b.events:
+        try: t = dt.datetime.fromisoformat(e.ts.replace("Z", "+00:00"))
+        except ValueError: raise HTTPException(422, f"ts không hợp lệ: {e.event_id}")
+        if t.tzinfo: t = t.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        rows.append(dict(event_id=e.event_id, ts=t.isoformat(), device_id=d.id, child_id=d.child_id,   # id lấy từ token, không tin client
+                         type=e.type, subject=e.subject, duration_sec=e.duration_sec, policy_id=e.policy_id))
+    if rows: db.execute(sqlite_insert(Ev).on_conflict_do_nothing(), rows); db.commit()   # gửi lại không bị đếm đôi
+    return {"acked": [r["event_id"] for r in rows]}
+
+@app.post("/api/device/requests")
+def new_request(b: ReqIn, d=Depends(dev_auth), db=Depends(get_db)):
+    rate(f"req:{d.id}", 10, 3600)
+    r = Req(child_id=d.child_id, device_id=d.id, kind=b.kind, subject=b.subject, reason=b.reason, minutes=b.minutes, created_at=now())
+    db.add(r); db.commit(); return {"request_id": r.id}
+
+@app.get("/api/device/me/report")   # bé xem được đúng báo cáo của mình (NT5)
+def me_report(d=Depends(dev_auth), db=Depends(get_db)):
+    pol = json.loads(latest(db, d.child_id).body); st = stats(db, d.child_id, pol)
+    return {"daily_limit_min": pol["daily_limit_min"], **st}
+
+@app.get("/api/device/me/audit")
+def me_audit(d=Depends(dev_auth), db=Depends(get_db)):
+    rows = db.scalars(select(Audit).where(Audit.target == f"child:{d.child_id}").order_by(Audit.id.desc()).limit(50))
+    return [{"ts": a.ts.isoformat() + "Z", "actor": a.actor, "action": a.action, "changed": changes(a.old, a.new) if a.new else []} for a in rows]
+
+@app.websocket("/ws/device")
+async def ws_device(ws: WebSocket):
+    with SessionLocal() as db:
+        tok = ws.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
+        if not d or d.revoked: await ws.close(code=4401); return
+        did = d.id
+    await ws.accept(); live[did] = ws
+    try:
+        while True:
+            m = await ws.receive_json()
+            if "ack" in m:
+                with SessionLocal() as db:
+                    c = db.get(Command, int(m["ack"]))
+                    if c and c.device_id == did: c.status = "done"; db.commit()
+    except WebSocketDisconnect: pass
+    finally: live.pop(did, None)
+
+
+# ---------- web cho bé («Máy của em») ----------
+def kid_of(request: Request, db=Depends(get_db)):
+    tok = request.cookies.get("ogk_kid")
+    d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
+    if not d or d.revoked: raise HTTPException(303, headers={"Location": "/kid"})
+    request.state.csrf = sha(tok + "kid-csrf")[:32]
+    return d
+
+async def kid_csrf(request: Request, d=Depends(kid_of)):
+    form = await request.form()
+    if not secrets.compare_digest(str(form.get("csrf", "")), request.state.csrf): raise HTTPException(403, "CSRF token không hợp lệ")
+
+def process_commands(db, d):   # web của bé đóng vai agent: nhận lệnh đang chờ
+    for c in db.scalars(select(Command).where(Command.device_id == d.id, Command.status == "pending")): c.status = "done"
+    d.last_seen = now(); db.commit()
+
+def lock_state(db, did):
+    c = db.scalar(select(Command).where(Command.device_id == did, Command.type.in_(["lock", "unlock"])).order_by(Command.id.desc()).limit(1))
+    return bool(c and c.type == "lock")
+
+def extra_today(db, did):
+    start = dt.datetime.combine((now() + TZ).date(), dt.time()) - TZ
+    return sum(c.minutes for c in db.scalars(select(Command).where(Command.device_id == did, Command.type == "add_time", Command.created_at >= start)))
+
+def kid_rev(db, d):
+    reqs = db.scalars(select(Req).where(Req.device_id == d.id)).all()
+    key = f"{latest(db, d.child_id).version}|{lock_state(db, d.id)}|{extra_today(db, d.id)}|" + ",".join(f"{r.id}{r.status}" for r in reqs)
+    return sha(key)[:12]
+
+@app.get("/kid")
+def kid_entry(request: Request, db=Depends(get_db)):
+    tok = request.cookies.get("ogk_kid")
+    if tok and db.scalar(select(Device).where(Device.token_hash == sha(tok), Device.revoked == False)):  # noqa: E712
+        return RedirectResponse("/kid/home", 303)
+    return page(request, "kid.html", mode="pair")
+
+@app.post("/kid/pair")
+def kid_pair(request: Request, code: str = Form(...), name: str = Form("Máy của em"), agree: str = Form(""), db=Depends(get_db)):
+    rate("kidpair:" + ip(request), 10, 600)
+    if not agree: return page(request, "kid.html", 400, mode="pair", error="Em cần đọc và đồng ý trước khi ghép đôi.")
+    try: d, tok, _ = make_device(db, request, code, name.strip()[:40] or "Máy của em", request.headers.get("user-agent", "web"), short_lived=False)
+    except HTTPException as e: return page(request, "kid.html", 400, mode="pair", error=e.detail)
+    r = RedirectResponse("/kid/home", 303)
+    r.set_cookie("ogk_kid", tok, httponly=True, samesite="lax", secure=os.getenv("OGK_SECURE") == "1", max_age=2592000)
+    return r
+
+@app.get("/kid/home")
+def kid_home(request: Request, m: str = "", d=Depends(kid_of), db=Depends(get_db)):
+    process_commands(db, d)
+    pol = json.loads(latest(db, d.child_id).body); st = stats(db, d.child_id, pol); gs, nowpct = groups_view(pol, st)
+    extra = extra_today(db, d.id)
+    reqs = db.scalars(select(Req).where(Req.device_id == d.id).order_by(Req.id.desc()).limit(10)).all()
+    notes = db.scalars(select(Command).where(Command.device_id == d.id, Command.type != "wipe_local").order_by(Command.id.desc()).limit(5)).all()
+    log = [dict(ts=a.ts + TZ, what=changes(a.old, a.new) if a.new else [], action=a.action)
+           for a in db.scalars(select(Audit).where(Audit.target == f"child:{d.child_id}").order_by(Audit.id.desc()).limit(8))]
+    return page(request, "kid.html", mode="home", child=db.get(Child, d.child_id), pol=pol, st=st, gs=gs, nowpct=nowpct,
+                limit=pol["daily_limit_min"] + extra, extra=extra, locked=lock_state(db, d.id), reqs=reqs, notes=notes,
+                log=log, rev=kid_rev(db, d), m=m, tz=TZ)
+
+@app.post("/kid/request")
+def kid_request(kind: Literal["more_time", "open_app", "unblock_domain"] = Form(...), subject: str = Form(""), minutes: int = Form(0),
+                reason: str = Form(""), d=Depends(kid_of), ok=Depends(kid_csrf), db=Depends(get_db)):
+    rate(f"req:{d.id}", 10, 3600)
+    if subject and not EXE.match(subject): raise HTTPException(422)
+    db.add(Req(child_id=d.child_id, device_id=d.id, kind=kind, subject=subject, reason=reason.strip()[:200],
+               minutes=min(max(minutes, 0), 120), created_at=now())); db.commit()
+    return RedirectResponse("/kid/home?m=sent", 303)
+
+@app.post("/kid/simulate")   # chỉ để demo: giả lập em vừa dùng một app, agent thật sẽ tự gửi sự kiện này
+def kid_simulate(exe: str = Form(...), minutes: int = Form(...), d=Depends(kid_of), ok=Depends(kid_csrf), db=Depends(get_db)):
+    pol = json.loads(latest(db, d.child_id).body)
+    a = next((x for x in pol["apps"] if x["exe"] == exe), None)
+    if not a: raise HTTPException(404)
+    minutes = min(max(minutes, 1), 120); st = stats(db, d.child_id, pol)
+    g = next(x for x in groups_view(pol, st)[0] if x["id"] == a["group"])
+    limit = pol["daily_limit_min"] + extra_today(db, d.id)
+    reason = ("locked" if lock_state(db, d.id) else "disabled" if not a["enabled"] else "closed" if g["cls"] == "off"
+              else "limit" if st["used_today"] + minutes > limit else "")
+    db.add(Ev(event_id=secrets.token_hex(8), ts=now().isoformat(), device_id=d.id, child_id=d.child_id,
+              type="blocked_app" if reason else "app_stop", subject=exe, duration_sec=0 if reason else minutes * 60, policy_id=pol["version"]))
+    db.commit()
+    return RedirectResponse("/kid/home?m=" + (reason or "used"), 303)
+
+@app.post("/kid/state")
+def kid_state(request: Request, d=Depends(kid_of), db=Depends(get_db)):
+    if not secrets.compare_digest(request.headers.get("x-csrf", ""), request.state.csrf): raise HTTPException(403)
+    process_commands(db, d); return {"rev": kid_rev(db, d)}

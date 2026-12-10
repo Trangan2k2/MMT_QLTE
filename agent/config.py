@@ -1,0 +1,65 @@
+"""Cấu hình và hằng số bắt buộc (NT6, SafeSearch, DoH) cho OGK-Agent."""
+import os
+from pathlib import Path
+
+DEFAULT_DATA_DIR = Path(os.getenv("OGK_AGENT_DIR", os.path.join(os.getenv("ProgramData", "."), "OpenGuardKids")))
+DEFAULT_UPSTREAM_DNS = os.getenv("OGK_UPSTREAM_DNS", "1.1.1.1")
+DEFAULT_SERVER_URL = os.getenv("OGK_SERVER_URL", "http://127.0.0.1:8000")
+LOCAL_IPC_PORT = int(os.getenv("OGK_IPC_PORT", "47831"))
+OFFLINE_EXPIRE_DAYS = int(os.getenv("OGK_OFFLINE_DAYS", "7"))
+FAIL_MODE_ON_EXPIRE = os.getenv("OGK_EXPIRE_MODE", "fail-open")  # "fail-open" hoặc "fail-closed"
+
+# NT6: Danh sách miễn chặn vĩnh viễn (cổng trường học, tổng đài 111, dịch vụ khẩn cấp)
+PERMANENT_EXEMPT_DOMAINS = frozenset({
+    "111.gov.vn",
+    "chinhphu.vn",
+    "moet.gov.vn",
+    "bocongan.gov.vn",
+    "moh.gov.vn",
+    "edu.vn",
+})
+
+# F2: Danh sách điểm cuối DNS-over-HTTPS (DoH) phổ biến cần chặn để chống vượt DNS proxy
+DOH_ENDPOINTS = frozenset({
+    "dns.google",
+    "dns.google.com",
+    "cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "1dot1dot1dot1.cloudflare-dns.com",
+    "dns.quad9.net",
+    "doh.opendns.com",
+    "dns.adguard.com",
+    "dns.adguard-dns.com",
+    "doh.cleanbrowsing.org",
+    "dns.nextdns.io",
+})
+
+# F2: Ánh xạ SafeSearch / Restricted Mode theo tên miền
+SAFESEARCH_CNAME_MAP = {
+    "www.google.com": "forcesafesearch.google.com",
+    "google.com": "forcesafesearch.google.com",
+    "www.google.com.vn": "forcesafesearch.google.com",
+    "google.com.vn": "forcesafesearch.google.com",
+    "www.bing.com": "strict.bing.com",
+    "bing.com": "strict.bing.com",
+    "www.youtube.com": "restrict.youtube.com",
+    "m.youtube.com": "restrict.youtube.com",
+    "youtube.com": "restrict.youtube.com",
+}
+
+# IP tĩnh an toàn dự phòng khi không phân giải được CNAME SafeSearch
+SAFESEARCH_FALLBACK_IPS = {
+    "forcesafesearch.google.com": "216.239.38.120",
+    "strict.bing.com": "204.79.197.220",
+    "restrict.youtube.com": "216.239.38.120",
+}
+
+
+def second_level_domain(domain: str) -> str:
+    """Rút gọn về tên miền cấp hai (NT2: không lưu subdomain chi tiết hay URL)."""
+    parts = [p for p in domain.strip(".").lower().split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    if parts[-1] == "vn" and parts[-2] in {"com", "edu", "gov", "org", "net"} and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])

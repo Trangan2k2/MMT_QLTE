@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}<div class="shell">
+<h1>Người Bạn Đồng Hành</h1>
+<p class="mute">Quản lý máy tính cho trẻ, công khai và có sự đồng thuận của bé.</p>
+{% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+<form class="card" method="post" action="/login"><h2>Đăng nhập</h2>
+<input name="email" type="email" placeholder="Email" required autocomplete="username">
+<input name="password" type="password" placeholder="Mật khẩu" required autocomplete="current-password">
+<button class="btn">Đăng nhập</button></form>
+<form class="card" method="post" action="/register"><h2>Tạo tài khoản phụ huynh</h2>
+<input name="email" type="email" placeholder="Email" required autocomplete="username">
+<input name="password" type="password" placeholder="Mật khẩu (ít nhất 10 ký tự)" minlength="10" required autocomplete="new-password">
+<button class="btn ghost">Tạo tài khoản</button></form>
+<p class="mute">Em là bé? <a href="/kid">Vào trang «Máy của em»</a></p>
+</div>{% endblock %}

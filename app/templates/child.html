@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% set tabs = [("overview","Tổng quan"),("apps","Ứng dụng & Khung giờ"),("web","Lọc web"),("report","Báo cáo"),("requests","Yêu cầu"),("remote","Điều khiển từ xa"),("profile","Hồ sơ & Độ tuổi")] %}
+{% macro gname(id) %}{{ pol.groups[id].name if id in pol.groups else "Khác" }}{% endmacro %}
+{% block title %}{{ c.name }} · Người Bạn Đồng Hành{% endblock %}
+{% block body %}<div class="app">
+<aside>
+ <div class="brand">Người Bạn Đồng Hành<small>Minh bạch và đồng thuận</small></div>
+ {% if kids|length > 1 %}<select aria-label="Chọn bé" onchange="location='/children/'+this.value">{% for k in kids %}<option value="{{ k.id }}" {{ 'selected' if k.id == c.id }}>{{ k.name }}</option>{% endfor %}</select>{% endif %}
+ <nav aria-label="Mục quản lý">{% for key, label in tabs %}<a href="/children/{{ c.id }}?tab={{ key }}" class="{{ 'on' if tab == key }}" {{ 'aria-current=page' if tab == key }}>{{ label }}{% if key == 'requests' and pending %}<span class="badge">{{ pending }}</span>{% endif %}</a>{% endfor %}</nav>
+ <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Đăng xuất</button></form>
+</aside>
+<main>
+
+{% if tab == "overview" %}
+<h1>Tổng quan — {{ c.name }}</h1>
+<p class="mute">{{ c.age }} tuổi · {{ devs|length }} máy · {{ "đang online" if online else "ngoại tuyến" }}</p>
+<div class="grid" style="margin:1rem 0">
+ <div class="card"><p class="mute small">Thời gian dùng máy hôm nay</p>
+  <p class="num">{{ st.used_today|hm }} <small>/ {{ pol.daily_limit_min|hm }}</small></p>
+  <div class="meter"><i style="width:{{ [st.used_today * 100 // (pol.daily_limit_min or 1), 100]|min }}%"></i></div></div>
+ <div class="card"><p class="mute small">Yêu cầu đang chờ</p><p class="num">{{ pending }}</p><a href="/children/{{ c.id }}?tab=requests">Xem yêu cầu</a></div>
+</div>
+<div class="card"><h2>Thời gian dùng máy 7 ngày qua</h2>
+ <div class="bars">{% for d in st.week %}<div class="col"><span>{{ d.min }}p</span><div class="bar {{ 'we' if d.weekend }}" style="height:{{ d.pct * 0.8 }}%"></div><span class="mute">{{ d.label }}</span></div>{% endfor %}</div></div>
+<div class="card"><h2>Khung giờ được phép hôm nay</h2>
+ {% for g in gs %}<div class="row"><div class="grow"><b>{{ g.name }}</b>
+  <p class="mute small">{{ g.start }}–{{ g.end }}{% if g.limit_min %} · tối đa {{ g.limit_min }} phút/ngày{% endif %}</p>
+  <div class="strip" role="img" aria-label="{{ g.name }} {{ g.start }} đến {{ g.end }}"><i style="left:{{ g.s }}%;width:{{ g.w }}%"></i><b style="left:{{ nowpct }}%"></b></div></div>
+  <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}
+ <p class="mute small">Dải trên là 24 giờ trong ngày, vạch đen là bây giờ.</p></div>
+<p class="note">Phần mềm chỉ ghi tổng thời lượng để áp hạn mức. Không lưu nội dung con làm trong app, không ảnh màn hình.</p>
+
+{% elif tab == "apps" %}
+<h1>Ứng dụng &amp; Khung giờ</h1>
+<p class="mute">Chọn app nào được dùng, vào giờ nào. App được nhận diện theo mã hash nên đổi tên file không qua mặt được.</p>
+<form class="card row" method="post" action="/children/{{ c.id }}/limit"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <b class="grow">Giới hạn tổng mỗi ngày</b><input type="number" name="daily" min="0" max="1440" value="{{ pol.daily_limit_min }}" aria-label="Phút mỗi ngày"> phút <button class="btn">Lưu giới hạn</button></form>
+<div class="card"><h2>Nhóm và khung giờ</h2>
+{% for g in gs %}<form class="row" method="post" action="/children/{{ c.id }}/groups"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="gid" value="{{ g.id }}">
+ <b class="grow">{{ g.name }}</b>
+ <span class="days">{% for i in range(7) %}<label><input type="checkbox" name="d{{ i }}" {{ 'checked' if g.days[i] == '1' }}><span>{{ DAYS[i] }}</span></label>{% endfor %}</span>
+ <input type="time" name="start" value="{{ g.start }}" aria-label="Từ giờ"> – <input type="time" name="end" value="{{ g.end }}" aria-label="Đến giờ">
+ <input type="number" name="limit" min="0" max="1440" value="{{ g.limit_min }}" aria-label="Phút mỗi ngày"> phút <button class="btn ghost">Lưu</button></form>{% endfor %}
+ <p class="mute small">Số phút bằng 0 nghĩa là không giới hạn riêng cho nhóm.</p></div>
+<div class="card"><h2>Lịch tuần (7×48 ô · mỗi ô 30 phút)</h2>
+<p class="mute small">Ô được chọn là khung giờ cho phép dùng máy. Có thể kéo hoặc bấm từng ô 30 phút.</p>
+<form method="post" action="/children/{{ c.id }}/schedule"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:.7rem;width:100%">
+<tr><th></th>{% for h in range(24) %}<th colspan="2" style="text-align:left;padding:2px;color:var(--mute)">{{ "%02d"|format(h) }}</th>{% endfor %}</tr>
+{% set mat = pol.get("schedule_matrix", ["1"*48]*7) %}
+{% for d_idx in range(7) %}<tr><td style="padding:2px 6px;font-weight:600">{{ DAYS[d_idx] }}</td>
+{% for s_idx in range(48) %}<td style="padding:1px"><input type="checkbox" name="s_{{ d_idx }}_{{ s_idx }}" {{ 'checked' if mat[d_idx][s_idx] == '1' }} aria-label="{{ DAYS[d_idx] }} {{ '%02d:%02d'|format(s_idx//2, (s_idx%2)*30) }}" style="width:12px;height:12px;margin:0"></td>{% endfor %}</tr>{% endfor %}
+</table></div><button class="btn" style="margin-top:.75rem">Lưu lịch tuần 7×48</button></form></div>
+<div class="card"><h2>Danh sách ứng dụng</h2>
+{% for a in pol.apps %}<div class="row"><div class="grow"><b>{{ a.name }}</b><p class="mute small">{{ a.exe }} · {{ "có mã hash" if a.sha256 else "chưa có hash" }}</p></div>
+ <span class="tag off">{{ gname(a.group) }}</span>
+ <form method="post" action="/children/{{ c.id }}/apps/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="exe" value="{{ a.exe }}"><button class="btn {{ '' if a.enabled else 'ghost' }}">{{ "Đang cho phép" if a.enabled else "Đang chặn" }}</button></form></div>
+{% else %}<p class="mute">Chưa có ứng dụng nào. Thêm ở bên dưới.</p>{% endfor %}
+<form class="row" method="post" action="/children/{{ c.id }}/apps/add"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <input name="name" placeholder="Tên hiển thị" required maxlength="40"><input name="exe" placeholder="tên-file.exe" required>
+ <input name="sha256" placeholder="SHA-256 (không bắt buộc)" size="22">
+ <select name="group" aria-label="Nhóm">{% for g in gs %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}</select><button class="btn">Thêm ứng dụng</button></form></div>
+
+{% elif tab == "web" %}
+<h1>Lọc web theo danh mục</h1>
+<p class="mute">Chặn nội dung độc hại theo danh mục hoặc tên miền. Không giải mã HTTPS, không lưu lịch sử từng URL.</p>
+<form class="card" method="post" action="/children/{{ c.id }}/web"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% for k, label in WEB_CATS %}<div class="row"><b class="grow">{{ label }}</b>
+ <div class="seg" role="radiogroup" aria-label="{{ label }}">{% for v, l in [("block","Chặn"),("limit","Hạn chế"),("allow","Cho phép")] %}<label class="{{ v }}"><input type="radio" name="cat_{{ k }}" value="{{ v }}" {{ 'checked' if pol.web[k] == v }}><span>{{ l }}</span></label>{% endfor %}</div></div>{% endfor %}
+<div class="row"><b class="grow">SafeSearch và YouTube Chế độ hạn chế</b><label><input type="checkbox" name="safesearch" {{ 'checked' if pol.safesearch }} style="width:1.3rem;height:1.3rem"> Bật</label></div>
+<p class="mute small">«Hạn chế» tính vào hạn mức nhóm Giải trí. Khi một trang bị chặn, bé thấy trang giải thích lý do và có nút xin phụ huynh.</p>
+<button class="btn">Lưu bộ lọc</button></form>
+
+{% elif tab == "report" %}
+<h1>Báo cáo</h1>
+<p class="mute">Chỉ thống kê thời lượng tổng hợp. {{ c.name }} cũng xem được chính báo cáo của mình để tự nhìn lại.</p>
+<div class="grid"><div class="card"><h2>Top 10 ứng dụng 7 ngày qua</h2>
+{% for t in st.top %}<div class="row"><div class="grow"><b>{{ t.name }}</b><p class="mute small">{{ gname(t.group) }}</p></div><b>{{ t.min|hm }}</b></div>{% else %}<p class="mute">Chưa có dữ liệu. Báo cáo sẽ hiện khi máy của bé gửi hoạt động về.</p>{% endfor %}</div>
+<div class="card"><h2>Top 10 tên miền 7 ngày qua</h2>
+{% for dm in st.top_domains %}<div class="row"><span class="grow">{{ dm.domain }}</span><b>{{ dm.count }} lượt</b></div>{% else %}<p class="mute">Chưa có dữ liệu tên miền.</p>{% endfor %}</div>
+<div class="card"><h2>Phân bổ &amp; Số lần bị chặn</h2>
+{% for s in st.share %}<div class="row"><span class="grow">{{ gname(s.group) }}</span><b>{{ s.pct }}%</b></div><div class="meter"><i style="width:{{ s.pct }}%"></i></div>{% else %}<p class="mute">Chưa có dữ liệu.</p>{% endfor %}
+<div class="row"><span class="grow">App bị chặn (7 ngày)</span><b>{{ st.blocked_apps }}</b></div>
+<div class="row"><span class="grow">Tên miền bị chặn (7 ngày)</span><b>{{ st.blocked_domains }}</b></div>
+<p style="margin-top:.75rem"><a class="btn ghost" href="/children/{{ c.id }}/report.csv">Xuất báo cáo CSV</a></p></div></div>
+<p class="note">Báo cáo không chứa ảnh hay nội dung, chỉ là con số thời lượng. Dữ liệu tự xóa sau 90 ngày.</p>
+
+{% elif tab == "requests" %}
+<h1>Yêu cầu từ con</h1>
+<p class="mute">Con có thể xin thêm giờ hoặc xin mở một app, kèm lý do. Bạn duyệt hoặc từ chối. Đây là điểm «đối thoại» thay vì cấm đoán.</p>
+<div class="card">{% for r in reqs %}<div class="row"><div class="grow"><b>{{ "Xin thêm " ~ r.minutes ~ " phút" if r.kind == "more_time" else ("Xin mở trang " ~ r.subject if r.kind == "unblock_domain" else "Xin mở " ~ r.subject) }}</b>
+ {% if r.reason %}<p class="mute">“{{ r.reason }}”</p>{% endif %}<p class="mute small">{{ c.name }} · {{ (r.created_at + tz).strftime("%d/%m %H:%M") }}</p></div>
+ {% if r.status == "pending" %}<form method="post" action="/requests/{{ r.id }}/answer" style="display:flex;gap:.5rem"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="decision" value="approve">Duyệt</button><button class="btn ghost" name="decision" value="deny">Từ chối</button></form>
+ {% else %}<span class="tag {{ 'on' if r.status == 'approved' else 'off' }}">{{ "Đã duyệt" if r.status == "approved" else "Đã từ chối" }}</span>{% endif %}</div>
+{% else %}<p class="mute">Chưa có yêu cầu nào.</p>{% endfor %}</div>
+
+{% elif tab == "remote" %}
+<h1>Điều khiển từ xa</h1>
+<p class="mute">Lệnh tới máy đang online trong vài giây. Máy ngoại tuyến sẽ nhận khi kết nối lại. Mọi lệnh đều được ghi nhật ký và bé thấy thông báo trên máy.</p>
+<div class="card"><h2>Thiết bị</h2>{% for d in devs %}<div class="row"><b class="grow">{{ d.name }}</b><span class="tag {{ 'on' if online else 'off' }}">{{ "online" if online else "ngoại tuyến" }}</span></div>
+{% else %}<p class="mute">Chưa ghép đôi máy nào. Vào «Hồ sơ &amp; Độ tuổi» để tạo mã ghép đôi.</p>{% endfor %}</div>
+<div class="card row">
+ <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="lock"><button class="btn danger">Khóa máy ngay</button></form>
+ <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="unlock"><button class="btn ghost">Mở khóa</button></form>
+ <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="add_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút"> phút <button class="btn">Cộng thêm giờ</button></form></div>
+
+{% elif tab == "profile" %}
+<h1>Hồ sơ &amp; Độ tuổi</h1>
+<form class="card row" method="post" action="/children/{{ c.id }}/profile"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <input name="name" value="{{ c.name }}" required maxlength="40" aria-label="Tên bé"><input type="number" name="age" value="{{ c.age }}" min="3" max="17" aria-label="Tuổi"><button class="btn">Lưu hồ sơ</button></form>
+<div class="card"><h2>Ghép đôi máy của bé</h2>
+ {% if code %}<p class="code">{{ code }}</p><p class="mute">Nhập mã này trên máy của bé trong 10 phút. Mã chỉ dùng một lần.</p>
+ {% else %}<p class="mute">Tạo mã rồi nhập trên máy của bé. Bé sẽ thấy giải thích rõ phần mềm ghi nhận gì trước khi đồng ý.</p>{% endif %}
+ <form method="post" action="/children/{{ c.id }}/enroll"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Tạo mã ghép đôi</button></form></div>
+<div class="card"><h2>Nhật ký thay đổi luật</h2><p class="mute small">{{ c.name }} cũng xem được nhật ký này.</p>
+{% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>
+<form class="card" method="post" action="/children/{{ c.id }}/wipe" onsubmit="return confirm('Xóa toàn bộ dữ liệu hoạt động của {{ c.name }}? Không thể hoàn tác.')"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <h2>Xóa dữ liệu</h2><p class="mute">Xóa toàn bộ lịch sử hoạt động và yêu cầu của {{ c.name }}, cả trên máy của bé.</p><button class="btn danger">Xóa toàn bộ dữ liệu</button></form>
+{% endif %}
+</main></div>{% endblock %}

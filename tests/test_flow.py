@@ -1,0 +1,86 @@
+import os, re, json, base64, tempfile, datetime as dt
+d = tempfile.mkdtemp()
+os.environ["OGK_DB"] = f"sqlite:///{d}/t.db"; os.environ["OGK_KEY"] = f"{d}/k.pem"
+from fastapi.testclient import TestClient
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from app.main import app, canon
+
+def csrf(html): return re.search(r'name="csrf" value="([0-9a-f]+)"', html).group(1)
+
+def setup(c, email="a@b.vn"):
+    c.post("/register", data={"email": email, "password": "matkhau-dai-123"}, follow_redirects=False)
+    r = c.get("/dashboard"); t = csrf(r.text)
+    r = c.post("/children", data={"csrf": t, "name": "Bé An", "age": 11}, follow_redirects=True)
+    cid = int(re.search(r"/children/(\d+)", str(r.url)).group(1)); return cid, csrf(r.text)
+
+def pair(c, cid, t):
+    r = c.post(f"/children/{cid}/enroll", data={"csrf": t}, follow_redirects=True)
+    code = re.search(r'class="code">([A-Z0-9]{8})', r.text).group(1)
+    return c.post("/api/device/enroll", json={"code": code, "fingerprint": "fp-1"}).json()
+
+def test_full_flow():
+    c = TestClient(app); cid, t = setup(c)
+    for tab in ["overview", "apps", "web", "report", "requests", "remote", "profile"]:
+        assert c.get(f"/children/{cid}?tab={tab}").status_code == 200
+    dev = pair(c, cid, t); H = {"Authorization": "Bearer " + dev["token"]}
+    assert c.post("/api/device/enroll", json={"code": "AAAAAAAA", "fingerprint": "x"}).status_code == 400
+    # chính sách có chữ ký hợp lệ
+    pol = c.get("/api/device/policy", headers=H).json()
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(dev["pubkey"])).verify(base64.b64decode(pol["sig"]), canon(pol["policy"]))
+    # thêm app, gửi sự kiện, idempotency
+    c.post(f"/children/{cid}/apps/add", data={"csrf": t, "name": "Toán", "exe": "math.exe", "group": "study"})
+    ev = {"event_id": "01HXAAAAAAAA", "ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"), "type": "app_stop", "subject": "math.exe", "duration_sec": 1800}
+    for _ in range(2): assert c.post("/api/device/events", headers=H, json={"events": [ev]}).status_code == 200
+    rep = c.get("/api/device/me/report", headers=H).json(); assert sum(d["min"] for d in rep["week"]) == 30
+    bad = {**ev, "event_id": "01HXBBBBBBBB", "subject": "youtube.com/watch?v=1"}   # URL đầy đủ phải bị từ chối (NT2)
+    assert c.post("/api/device/events", headers=H, json={"events": [bad]}).status_code == 422
+    # yêu cầu của bé, phụ huynh duyệt, lệnh về heartbeat
+    rid = c.post("/api/device/requests", headers=H, json={"kind": "more_time", "reason": "Làm bài", "minutes": 20}).json()["request_id"]
+    c.post(f"/requests/{rid}/answer", data={"csrf": t, "decision": "approve"})
+    hb = c.post("/api/device/heartbeat", headers=H, json={"policy_version": 1}).json()
+    assert hb["commands"][0]["type"] == "add_time" and hb["commands"][0]["minutes"] == 20
+    assert hb["latest_policy_version"] >= 2
+    # lọc web, nhật ký minh bạch
+    c.post(f"/children/{cid}/web", data={"csrf": t, "cat_adult": "block", "cat_social": "allow", "safesearch": "on"})
+    assert c.get("/api/device/policy", headers=H).json()["policy"]["web"]["social"] == "allow"
+    assert any(a["action"] == "policy_update" for a in c.get("/api/device/me/audit", headers=H).json())
+
+def test_security():
+    c1, c2 = TestClient(app), TestClient(app)
+    cid, t = setup(c1, "p1@b.vn"); setup(c2, "p2@b.vn")
+    assert c2.get(f"/children/{cid}").status_code == 404                                    # IDOR
+    assert c1.post(f"/children/{cid}/limit", data={"daily": 10}).status_code == 403          # thiếu CSRF
+    assert TestClient(app).get("/dashboard", follow_redirects=False).status_code == 303      # chưa đăng nhập
+    assert c1.get("/api/device/policy").status_code == 401
+    c3 = TestClient(app)
+    for _ in range(5): c3.post("/login", data={"email": "p1@b.vn", "password": "sai-mat-khau"})
+    assert c3.post("/login", data={"email": "p1@b.vn", "password": "matkhau-dai-123"}).status_code == 429   # khóa tài khoản
+
+def test_websocket_push():
+    c = TestClient(app); cid, t = setup(c, "ws@b.vn"); dev = pair(c, cid, t)
+    with c.websocket_connect("/ws/device", headers={"Authorization": "Bearer " + dev["token"]}) as ws:
+        c.post(f"/children/{cid}/command", data={"csrf": t, "type": "lock"})
+        assert ws.receive_json()["type"] == "lock"
+
+def test_kid_web():
+    p, k = TestClient(app), TestClient(app)
+    cid, t = setup(p, "kid@b.vn")
+    p.post(f"/children/{cid}/apps/add", data={"csrf": t, "name": "Toán", "exe": "math.exe", "group": "study"})
+    code = re.search(r'class="code">([A-Z0-9]{8})', p.post(f"/children/{cid}/enroll", data={"csrf": t}, follow_redirects=True).text).group(1)
+    assert k.post("/kid/pair", data={"code": code, "name": "Máy bạn"}).status_code == 400            # chưa đồng ý
+    assert k.post("/kid/pair", data={"code": "ZZZZZZZZ", "agree": "on"}).status_code == 400           # mã sai
+    assert k.post("/kid/pair", data={"code": code, "agree": "on"}, follow_redirects=False).status_code == 303
+    h = k.get("/kid/home"); kt = csrf(h.text); assert "Chào Bé An" in h.text
+    assert k.post("/kid/request", data={"kind": "more_time", "minutes": 20, "reason": "Làm bài"}).status_code == 403   # thiếu CSRF
+    k.post("/kid/request", data={"csrf": kt, "kind": "more_time", "minutes": 20, "reason": "Làm bài"})
+    rev0 = k.post("/kid/state", headers={"x-csrf": kt}).json()["rev"]
+    rid = int(re.search(r"/requests/(\d+)/answer", p.get(f"/children/{cid}?tab=requests").text).group(1))
+    p.post(f"/requests/{rid}/answer", data={"csrf": t, "decision": "approve"})
+    assert k.post("/kid/state", headers={"x-csrf": kt}).json()["rev"] != rev0                          # trang của bé tự cập nhật
+    assert "cộng thêm 20 phút" in k.get("/kid/home").text
+    k.post("/kid/simulate", data={"csrf": kt, "exe": "math.exe", "minutes": 25})
+    assert "25p" in p.get(f"/children/{cid}?tab=report").text
+    p.post(f"/children/{cid}/command", data={"csrf": t, "type": "lock"})
+    assert "Máy đang bị phụ huynh khóa" in k.get("/kid/home").text
+    assert "cannot" not in k.post("/kid/simulate", data={"csrf": kt, "exe": "math.exe", "minutes": 5}, follow_redirects=True).text
+    assert "chưa dùng được" in k.get("/kid/home?m=locked").text
