@@ -62,6 +62,25 @@ Mở trình duyệt tại **`http://localhost:8000`** để đăng nhập (hoặ
 > - Ở lần chạy đầu, server tự sinh khóa ký số Ed25519 tại `ogk_ed25519.pem` và CSDL tại `ogk.db` (cả hai đều đã có trong `.gitignore`, **không commit** lên Git).
 > - Khi triển khai thực tế: chạy sau HTTPS (reverse proxy hoặc `--ssl-keyfile/--ssl-certfile`) và đặt `OGK_SECURE=1`.
 
+### Bước 4: (Khuyến nghị triển khai) Chạy bằng Docker Compose + Caddy HTTPS
+
+Triển khai trọn gói `ogk-server` phía sau reverse proxy **Caddy** tự cấp TLS/HTTPS (hỗ trợ cả HTTP và WebSocket `/ws/device`):
+
+```bash
+# Khởi chạy ở chế độ nền (mặc định dùng chứng chỉ nội bộ cho localhost)
+docker compose up -d --build
+
+# (Tùy chọn) Tạo dữ liệu mẫu 7 ngày trong container
+docker compose exec ogk-server python scripts/seed_demo.py
+```
+
+- Truy cập **`https://localhost`** (với LAN/máy nội bộ, đặt `OGK_SITE_ADDRESS` là địa chỉ IP hoặc tên miền nội bộ, Caddy sẽ tự cấp chứng chỉ nội bộ; với tên miền công khai, Caddy tự cấp chứng chỉ HTTPS qua ACME/Let's Encrypt):
+  ```bash
+  OGK_SITE_ADDRESS=ogk.example.com docker compose up -d --build
+  ```
+- Kiểm tra trạng thái dịch vụ: `docker compose ps` (endpoint healthcheck nội bộ: `GET /healthz`).
+- Dữ liệu bền vững (CSDL `ogk.db`, khóa `ogk_ed25519.pem` và chứng chỉ Caddy) được lưu trong các named volumes `ogk_data`, `caddy_data`, `caddy_config`.
+
 ---
 
 ## 3. Hướng dẫn Test các kịch bản chính
@@ -109,6 +128,11 @@ python -m agent.service --server http://127.0.0.1:8000 --console --dns-port 5353
 
 *(Nếu chạy Agent trên máy khác trong cùng mạng LAN, thay `127.0.0.1` bằng `<IP_LAN_CUA_SERVER>`).*
 
+> **Tiện ích bổ trợ trên Windows & tính mã băm `.exe`**:
+> - `scripts/ogk_service.ps1`: cài đặt, gỡ bỏ và quản lý Windows Service **`OGKService`** cho Endpoint Agent.
+> - `scripts/windows_dns.ps1`: cấu hình / khôi phục DNS cục bộ trỏ về DNS Proxy của Agent trên Windows.
+> - Tính **SHA-256** cho tệp thực thi: chạy `python -m agent.hash_tool` từ dòng lệnh, hoặc bấm nút chọn file `.exe` trực tiếp ngay trên tab **«Ứng dụng & Khung giờ»** của Dashboard.
+
 #### Terminal 2 — Mở giao diện minh bạch cho trẻ (Tray UI)
 
 ```bash
@@ -154,7 +178,8 @@ Kết quả mong đợi: **30/30 PASSED** (bao gồm kiểm thử DNS Proxy, `cu
 | `OGK_DB` | `sqlite:///ogk.db` | Chuỗi kết nối SQLite của Server |
 | `OGK_KEY` | `ogk_ed25519.pem` | Đường dẫn khóa riêng Ed25519 ký chính sách |
 | `OGK_TZ_HOURS` | `7` | Múi giờ gia đình (UTC+7 cho Việt Nam) |
-| `OGK_SECURE` | *(trống)* | Đặt `1` khi chạy sau HTTPS để bật cờ `Secure` cho cookie |
+| `OGK_SECURE` | *(trống)* | Đặt `1` khi chạy sau HTTPS để bật cờ `Secure` cho cookie (và tin `X-Forwarded-For`) |
+| `OGK_TRUST_PROXY` | *(trống)* | Đặt `1` khi chạy sau reverse proxy (như Caddy) để đọc IP client thật từ `X-Forwarded-For` |
 | `OGK_AGENT_DIR` | `%ProgramData%\OpenGuardKids` (Windows) | Thư mục lưu `agent.db` cục bộ của Agent |
 | `OGK_IPC_TOKEN` | *(tự sinh trong `agent.db`)* | Khóa xác thực IPC thủ công (không cần đặt khi dùng `--data-dir`) |
 

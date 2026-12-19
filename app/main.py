@@ -27,7 +27,14 @@ ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 # ---------- tiện ích ----------
 def sha(s): return hashlib.sha256(s.encode()).hexdigest()
-def ip(r): return r.client.host if r.client else "?"
+def ip(r):
+    if os.getenv("OGK_SECURE") == "1" or os.getenv("OGK_TRUST_PROXY") == "1":
+        xff = r.headers.get("x-forwarded-for", "")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    return r.client.host if r.client else "?"
 def canon(d): return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 def hash_pw(pw, salt=None):
@@ -193,6 +200,9 @@ async def lifespan(_):
     t = asyncio.create_task(purge()); yield; t.cancel()
 
 app = FastAPI(lifespan=lifespan, title="Người Bạn Đồng Hành")
+
+@app.get("/healthz")
+def healthz(): return {"status": "ok"}
 
 # ---------- đăng nhập ----------
 @app.get("/")
