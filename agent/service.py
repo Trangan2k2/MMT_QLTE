@@ -16,6 +16,7 @@ from .dns_proxy import DNSProxyServer, make_event_id
 from .local_store import LocalStore
 from .net_client import AgentNetClient
 from .screen_time import ScreenTimeTracker
+from .win_dns import WindowsDNSManager
 
 
 class AgentRunner:
@@ -25,6 +26,8 @@ class AgentRunner:
         data_dir=DEFAULT_DATA_DIR,
         dns_port: int = 53,
         ipc_port: int = LOCAL_IPC_PORT,
+        manage_dns: bool = False,
+        dns_manager: WindowsDNSManager | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
@@ -54,6 +57,8 @@ class AgentRunner:
         )
         self.ipc_port = ipc_port
         self._ipc_srv: ThreadingHTTPServer | None = None
+        self.manage_dns = manage_dns
+        self.dns_manager = dns_manager if dns_manager is not None else WindowsDNSManager()
 
     @property
     def bound_ipc_port(self) -> int:
@@ -276,93 +281,109 @@ class AgentRunner:
 
         asyncio.run(run_ws())
 
-    def run_forever(self):
-        if not self.sync_policy_now():
-            pol, _ = self.net.get_effective_policy()
-            if pol:
-                self.policy = pol
-        self._start_ipc()
+    def _restore_dns_safe(self):
+        if not self.manage_dns:
+            return
         try:
-            self.dns.start()
-        except OSError as e:
-            print(f"[DNS] Không bind được cổng {self.dns.listen_port}: {e}")
-        threading.Thread(target=self._ws_thread, daemon=True).start()
+            self.dns_manager.restore()
+        except Exception as e:
+            print(f"[DNS] Không thể khôi phục DNS hệ thống: {e}")
 
-        last_hb = 0.0
-        last_persist = time.monotonic()
-        while not self.stop_event.is_set():
-            evs = self.tracker.tick(self.locked, self.policy.get("daily_limit_min", 0), self.extra_min)
-            for etype, subj in evs:
-                if etype == "day_rollover":
-                    self.extra_min = 0
-                    self.apps.reset_daily()
-                    if self._locked_by_quota:
-                        self.locked = False
-                        self._locked_by_quota = False
-                    self._persist_daily_state()
-                    continue
-                if etype == "locked":
-                    self.locked = True
-                    self._locked_by_quota = True
-                    self._persist_daily_state()
-                if etype in ("quota_warning", "locked", "clock_anomaly"):
-                    self.record_alert(etype, subject=subj)
-                self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
+    def run_forever(self):
+        try:
+            if not self.sync_policy_now():
+                pol, _ = self.net.get_effective_policy()
+                if pol:
+                    self.policy = pol
+            self._start_ipc()
+            dns_started = False
+            try:
+                self.dns.start()
+                dns_started = True
+            except OSError as e:
+                print(f"[DNS] Không bind được cổng {self.dns.listen_port}: {e}")
+            if self.manage_dns and dns_started:
+                self.dns_manager.enable()
+            threading.Thread(target=self._ws_thread, daemon=True).start()
 
-            eff_policy = {
-                **self.policy,
-                "daily_limit_min": self.policy.get("daily_limit_min", 0) + self.extra_min
-                if self.policy.get("daily_limit_min", 0) > 0
-                else 0,
-            }
-            def _on_app_block(app, reason):
-                self.store.enqueue_event(
-                    make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
+            last_hb = 0.0
+            last_persist = time.monotonic()
+            while not self.stop_event.is_set():
+                evs = self.tracker.tick(self.locked, self.policy.get("daily_limit_min", 0), self.extra_min)
+                for etype, subj in evs:
+                    if etype == "day_rollover":
+                        self.extra_min = 0
+                        self.apps.reset_daily()
+                        if self._locked_by_quota:
+                            self.locked = False
+                            self._locked_by_quota = False
+                        self._persist_daily_state()
+                        continue
+                    if etype == "locked":
+                        self.locked = True
+                        self._locked_by_quota = True
+                        self._persist_daily_state()
+                    if etype in ("quota_warning", "locked", "clock_anomaly"):
+                        self.record_alert(etype, subject=subj)
+                    self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
+
+                eff_policy = {
+                    **self.policy,
+                    "daily_limit_min": self.policy.get("daily_limit_min", 0) + self.extra_min
+                    if self.policy.get("daily_limit_min", 0) > 0
+                    else 0,
+                }
+                def _on_app_block(app, reason):
+                    self.store.enqueue_event(
+                        make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
+                    )
+                    self.record_alert("blocked_app", subject=app["exe"], detail=reason)
+
+                self.apps.enforce_once(
+                    eff_policy,
+                    locked=self.locked,
+                    used_today_min=int(self.tracker.used_today_sec // 60),
+                    now_local=dt.datetime.now(),
+                    on_block=_on_app_block,
+                    on_stop=self._on_app_stop,
                 )
-                self.record_alert("blocked_app", subject=app["exe"], detail=reason)
 
-            self.apps.enforce_once(
-                eff_policy,
-                locked=self.locked,
-                used_today_min=int(self.tracker.used_today_sec // 60),
-                now_local=dt.datetime.now(),
-                on_block=_on_app_block,
-                on_stop=self._on_app_stop,
-            )
+                now_m = time.monotonic()
+                if now_m - last_persist >= 10.0:
+                    last_persist = now_m
+                    self._persist_daily_state()
 
-            now_m = time.monotonic()
-            if now_m - last_persist >= 10.0:
-                last_persist = now_m
-                self._persist_daily_state()
+                if now_m - last_hb >= 60.0:
+                    last_hb = now_m
+                    self.apps.flush_running_apps(self._on_app_stop, min_chunk_sec=60)
+                    acks_snapshot = list(self.pending_acks)
+                    hb = self.net.heartbeat(
+                        self.policy.get("version", 0),
+                        int(self.tracker.used_today_sec),
+                        "LOCKED" if self.locked else "ALLOWED",
+                        acks_snapshot,
+                    )
+                    if hb:
+                        for ack_id in acks_snapshot:
+                            if ack_id in self.pending_acks:
+                                self.pending_acks.remove(ack_id)
+                        if self.tracker.check_server_drift(hb.get("server_time", "")):
+                            self.store.enqueue_event(make_event_id(), "clock_anomaly", subject="server_drift")
+                        if hb.get("latest_policy_version", 0) > self.policy.get("version", 0):
+                            self.sync_policy_now()
+                        for cmd in hb.get("commands", []):
+                            self._apply_command(cmd)
+                        self.net.flush_events()
 
-            if now_m - last_hb >= 60.0:
-                last_hb = now_m
-                self.apps.flush_running_apps(self._on_app_stop, min_chunk_sec=60)
-                acks_snapshot = list(self.pending_acks)
-                hb = self.net.heartbeat(
-                    self.policy.get("version", 0),
-                    int(self.tracker.used_today_sec),
-                    "LOCKED" if self.locked else "ALLOWED",
-                    acks_snapshot,
-                )
-                if hb:
-                    for ack_id in acks_snapshot:
-                        if ack_id in self.pending_acks:
-                            self.pending_acks.remove(ack_id)
-                    if self.tracker.check_server_drift(hb.get("server_time", "")):
-                        self.store.enqueue_event(make_event_id(), "clock_anomaly", subject="server_drift")
-                    if hb.get("latest_policy_version", 0) > self.policy.get("version", 0):
-                        self.sync_policy_now()
-                    for cmd in hb.get("commands", []):
-                        self._apply_command(cmd)
-                    self.net.flush_events()
-
-            time.sleep(2.0)
+                time.sleep(2.0)
+        finally:
+            self._restore_dns_safe()
 
     def stop(self):
         self.stop_event.set()
         self.apps.flush_running_apps(self._on_app_stop, force=True)
         self._persist_daily_state()
+        self._restore_dns_safe()
         self.dns.stop()
         if self._ipc_srv:
             self._ipc_srv.shutdown()
@@ -375,7 +396,13 @@ def main():
     p.add_argument("--enroll", help="Ghép đôi thiết bị bằng mã 8 ký tự rồi thoát")
     p.add_argument("--server", default=DEFAULT_SERVER_URL)
     p.add_argument("--dns-port", type=int, default=53)
+    p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS hệ thống Windows về 127.0.0.1 khi chạy --console")
+    p.add_argument("--reset-dns", action="store_true", help="Khôi phục DNS hệ thống Windows về cài đặt gốc/DHCP rồi thoát")
     args = p.parse_args()
+
+    if args.reset_dns:
+        WindowsDNSManager().restore(force=True)
+        return
 
     if args.enroll:
         store = LocalStore(DEFAULT_DATA_DIR / "agent.db")
@@ -386,7 +413,7 @@ def main():
         return
 
     if args.console:
-        r = AgentRunner(server_url=args.server, dns_port=args.dns_port)
+        r = AgentRunner(server_url=args.server, dns_port=args.dns_port, manage_dns=args.manage_dns)
         try:
             r.run_forever()
         except KeyboardInterrupt:
@@ -399,14 +426,15 @@ def main():
     import win32serviceutil
 
     class OGKService(win32serviceutil.ServiceFramework):
-        _svc_name_ = "OpenGuardKidsAgent"
+        _svc_name_ = "OGKService"
         _svc_display_name_ = "OpenGuard Kids Agent"
         _svc_description_ = "Dịch vụ đồng hành và bảo vệ trẻ em OpenGuard Kids"
 
         def __init__(self, svc_args):
             super().__init__(svc_args)
             self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
-            self.runner = AgentRunner()
+            dns_port = 53
+            self.runner = AgentRunner(dns_port=dns_port, manage_dns=(dns_port == 53))
 
         def SvcStop(self):
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
