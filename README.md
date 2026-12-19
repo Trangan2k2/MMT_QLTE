@@ -115,15 +115,15 @@ $env:OGK_AGENT_DIR = ".\agent_data"
 # 1. Ghép đôi 1 lần bằng mã 8 ký tự lấy từ Dashboard -> «Hồ sơ & Độ tuổi»
 python -m agent.service --server http://127.0.0.1:8000 --enroll <MA_8_KY_TU>
 
-# 2. Chạy Agent (dùng --dns-port 5353 khi test user thường, hoặc 53 khi chạy quyền Admin)
-python -m agent.service --server http://127.0.0.1:8000 --console --dns-port 5353
+# 2. Chạy Agent (dùng --dns-port 15353 khi test user thường, tránh 5353 của mDNS; hoặc 53 khi chạy quyền Admin)
+python -m agent.service --server http://127.0.0.1:8000 --console --dns-port 15353
 ```
 
 **Linux / macOS:**
 ```bash
 export OGK_AGENT_DIR="./agent_data"
 python -m agent.service --server http://127.0.0.1:8000 --enroll <MA_8_KY_TU>
-python -m agent.service --server http://127.0.0.1:8000 --console --dns-port 5353
+python -m agent.service --server http://127.0.0.1:8000 --console --dns-port 15353
 ```
 
 *(Nếu chạy Agent trên máy khác trong cùng mạng LAN, thay `127.0.0.1` bằng `<IP_LAN_CUA_SERVER>`).*
@@ -144,17 +144,17 @@ python -m agent.tray_ui --data-dir ./agent_data
 
 #### Terminal 3 — (Tùy chọn) Test lọc DNS Proxy cục bộ
 
-Khi Agent đang chạy DNS ở cổng `5353`, bạn có thể kiểm tra trực tiếp phản hồi DNS:
+Khi Agent đang chạy DNS ở cổng `15353`, bạn có thể kiểm tra trực tiếp phản hồi DNS:
 
 - **Linux / macOS (`dig`)**:
   ```bash
-  dig @127.0.0.1 -p 5353 111.gov.vn        # NT6 luôn cho phép
-  dig @127.0.0.1 -p 5353 dns.google        # DoH bị chặn (NXDOMAIN)
-  dig @127.0.0.1 -p 5353 www.google.com    # Ép IP SafeSearch khi bật SafeSearch
+  dig @127.0.0.1 -p 15353 111.gov.vn        # NT6 luôn cho phép
+  dig @127.0.0.1 -p 15353 dns.google        # DoH bị chặn (NXDOMAIN)
+  dig @127.0.0.1 -p 15353 www.google.com    # Ép IP SafeSearch khi bật SafeSearch
   ```
 - **Windows (PowerShell)**:
   ```powershell
-  nslookup -port=5353 dns.google 127.0.0.1
+  nslookup -port=15353 dns.google 127.0.0.1
   ```
 
 ---
@@ -167,7 +167,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **30/30 PASSED** (bao gồm kiểm thử DNS Proxy, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, IPC Tray báo cáo/nhật ký/cảnh báo, WebSocket realtime, thông báo live phụ huynh, quản lý thiết bị/app/domain, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **58/58 PASSED** (bao gồm kiểm thử DNS Proxy, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, IPC Tray báo cáo/nhật ký/cảnh báo, WebSocket realtime, thông báo live phụ huynh, quản lý thiết bị/app/domain, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
@@ -202,7 +202,7 @@ Kết quả mong đợi: **30/30 PASSED** (bao gồm kiểm thử DNS Proxy, `cu
 
 ## 7. Xử lý sự cố thường gặp khi test
 
-- **Lỗi `PermissionError` khi chạy DNS cổng 53**: Chuyển sang `--dns-port 5353` khi test bằng tài khoản thường, hoặc chạy terminal bằng quyền Administrator/root nếu muốn nghe cổng 53.
+- **Lỗi `PermissionError` khi chạy DNS cổng 53**: Chuyển sang `--dns-port 15353` khi test bằng tài khoản thường (tránh cổng `5353` của mDNS/`avahi-daemon`), hoặc chạy terminal bằng quyền Administrator/root nếu muốn nghe cổng 53.
 - **Lỗi `Address already in use` trên cổng `8000`**: Đổi cổng chạy server, ví dụ `uvicorn app.main:app --port 8001` (và truyền `--server http://127.0.0.1:8001` cho Agent).
 - **Tray UI báo «Không kết nối được tới Service cục bộ»**: Đảm bảo `agent.service` đang chạy và truyền đúng cùng `--data-dir` với `OGK_AGENT_DIR`.
 - **Lỗi thiếu `tkinter` trên Linux**: Cài thêm gói hệ thống `sudo apt install python3-tk` (Ubuntu/Debian) hoặc `sudo pacman -S tk` (Arch).
