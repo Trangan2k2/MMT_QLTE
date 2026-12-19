@@ -41,6 +41,8 @@ class AgentRunner:
         self.store.set_kv("ipc_token", self.ipc_token)
         self.pending_acks: list[int] = []
         self._applied_cmd_ids: set[int] = set()
+        self._alerts: list[dict] = []
+        self._alert_seq = 0
         self._state_lock = threading.RLock()
         self.policy: dict = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
         self.stop_event = threading.Event()
@@ -100,8 +102,27 @@ class AgentRunner:
             return True
         return False
 
-    def _on_dns_event(self, ev_type: str, subject: str, _detail: str):
+    def record_alert(self, kind: str, subject: str = "", detail: str = ""):
+        with self._state_lock:
+            self._alert_seq += 1
+            self._alerts.append({
+                "id": self._alert_seq,
+                "kind": kind,
+                "subject": subject,
+                "detail": detail,
+                "ts": dt.datetime.now().strftime("%H:%M:%S"),
+            })
+            if len(self._alerts) > 20:
+                self._alerts = self._alerts[-20:]
+
+    def get_recent_alerts(self, limit: int = 10) -> list[dict]:
+        with self._state_lock:
+            return list(self._alerts[-limit:])
+
+    def _on_dns_event(self, ev_type: str, subject: str, detail: str):
         self.store.enqueue_event(make_event_id(), ev_type, subject=subject, policy_id=self.policy.get("version"))
+        if ev_type == "blocked_domain":
+            self.record_alert("blocked_domain", subject=subject, detail=detail)
 
     def _on_app_stop(self, exe: str, duration_sec: int):
         self.store.enqueue_event(
@@ -132,11 +153,38 @@ class AgentRunner:
                         "locked": runner.locked,
                         "policy_version": runner.policy.get("version", 0),
                         "queued": len(runner.store.peek_events(200)),
+                        "alerts": runner.get_recent_alerts(10),
                     }).encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(body)
+                elif self.path == "/report":
+                    rep = runner.net.get_my_report()
+                    if rep is None:
+                        rep = {
+                            "offline": True,
+                            "used_today": int(runner.tracker.used_today_sec // 60),
+                            "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
+                            "top": [],
+                            "top_domains": [],
+                            "week": [],
+                            "blocked_apps": 0,
+                            "blocked_domains": 0,
+                        }
+                    else:
+                        rep = {**rep, "offline": False}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(rep).encode())
+                elif self.path == "/audit":
+                    items = runner.net.get_my_audit()
+                    payload = {"offline": items is None, "items": items or []}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(payload).encode())
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -257,6 +305,8 @@ class AgentRunner:
                     self.locked = True
                     self._locked_by_quota = True
                     self._persist_daily_state()
+                if etype in ("quota_warning", "locked", "clock_anomaly"):
+                    self.record_alert(etype, subject=subj)
                 self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
 
             eff_policy = {
@@ -265,14 +315,18 @@ class AgentRunner:
                 if self.policy.get("daily_limit_min", 0) > 0
                 else 0,
             }
+            def _on_app_block(app, reason):
+                self.store.enqueue_event(
+                    make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
+                )
+                self.record_alert("blocked_app", subject=app["exe"], detail=reason)
+
             self.apps.enforce_once(
                 eff_policy,
                 locked=self.locked,
                 used_today_min=int(self.tracker.used_today_sec // 60),
                 now_local=dt.datetime.now(),
-                on_block=lambda app, reason: self.store.enqueue_event(
-                    make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
-                ),
+                on_block=_on_app_block,
                 on_stop=self._on_app_stop,
             )
 

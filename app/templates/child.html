@@ -6,10 +6,11 @@
 <aside>
  <div class="brand">Người Bạn Đồng Hành<small>Minh bạch và đồng thuận</small></div>
  {% if kids|length > 1 %}<select aria-label="Chọn bé" onchange="location='/children/'+this.value">{% for k in kids %}<option value="{{ k.id }}" {{ 'selected' if k.id == c.id }}>{{ k.name }}</option>{% endfor %}</select>{% endif %}
- <nav aria-label="Mục quản lý">{% for key, label in tabs %}<a href="/children/{{ c.id }}?tab={{ key }}" class="{{ 'on' if tab == key }}" {{ 'aria-current=page' if tab == key }}>{{ label }}{% if key == 'requests' and pending %}<span class="badge">{{ pending }}</span>{% endif %}</a>{% endfor %}</nav>
+ <nav aria-label="Mục quản lý">{% for key, label in tabs %}<a href="/children/{{ c.id }}?tab={{ key }}" class="{{ 'on' if tab == key }}" {{ 'aria-current=page' if tab == key }}>{{ label }}{% if key == 'requests' %}<span id="req-badge" class="badge" style="{{ '' if pending else 'display:none' }}">{{ pending }}</span>{% endif %}</a>{% endfor %}</nav>
  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Đăng xuất</button></form>
 </aside>
 <main>
+<div id="live-banner" class="card" role="status" aria-live="polite" style="display:none;border-left:4px solid #0f766e;margin-bottom:1rem"></div>
 
 {% if tab == "overview" %}
 <h1>Tổng quan — {{ c.name }}</h1>
@@ -28,6 +29,8 @@
   <div class="strip" role="img" aria-label="{{ g.name }} {{ g.start }} đến {{ g.end }}"><i style="left:{{ g.s }}%;width:{{ g.w }}%"></i><b style="left:{{ nowpct }}%"></b></div></div>
   <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}
  <p class="mute small">Dải trên là 24 giờ trong ngày, vạch đen là bây giờ.</p></div>
+{% if anomalies %}<div class="card" style="border-left:4px solid #b45309"><h2>Cảnh báo hệ thống (7 ngày qua)</h2>
+ {% for an in anomalies %}<div class="row"><span class="grow"><b>{{ "Lệch / chỉnh giờ hệ thống" if an.type == "clock_anomaly" else "Dịch vụ Agent bị dừng" }}</b>{% if an.subject %} · {{ an.subject }}{% endif %}</span><span class="mute small">{{ an.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 <p class="note">Phần mềm chỉ ghi tổng thời lượng để áp hạn mức. Không lưu nội dung con làm trong app, không ảnh màn hình.</p>
 
 {% elif tab == "apps" %}
@@ -54,7 +57,8 @@
 <div class="card"><h2>Danh sách ứng dụng</h2>
 {% for a in pol.apps %}<div class="row"><div class="grow"><b>{{ a.name }}</b><p class="mute small">{{ a.exe }} · {{ "có mã hash" if a.sha256 else "chưa có hash" }}</p></div>
  <span class="tag off">{{ gname(a.group) }}</span>
- <form method="post" action="/children/{{ c.id }}/apps/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="exe" value="{{ a.exe }}"><button class="btn {{ '' if a.enabled else 'ghost' }}">{{ "Đang cho phép" if a.enabled else "Đang chặn" }}</button></form></div>
+ <form method="post" action="/children/{{ c.id }}/apps/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="exe" value="{{ a.exe }}"><button class="btn {{ '' if a.enabled else 'ghost' }}">{{ "Đang cho phép" if a.enabled else "Đang chặn" }}</button></form>
+ <form method="post" action="/children/{{ c.id }}/apps/delete" onsubmit="return confirm('Xóa ứng dụng {{ a.name }} khỏi danh sách?')"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="exe" value="{{ a.exe }}"><button class="btn ghost">Xóa</button></form></div>
 {% else %}<p class="mute">Chưa có ứng dụng nào. Thêm ở bên dưới.</p>{% endfor %}
 <form class="row" method="post" action="/children/{{ c.id }}/apps/add"><input type="hidden" name="csrf" value="{{ csrf }}">
  <input name="name" placeholder="Tên hiển thị" required maxlength="40"><input name="exe" placeholder="tên-file.exe" required>
@@ -70,6 +74,22 @@
 <div class="row"><b class="grow">SafeSearch và YouTube Chế độ hạn chế</b><label><input type="checkbox" name="safesearch" {{ 'checked' if pol.safesearch }} style="width:1.3rem;height:1.3rem"> Bật</label></div>
 <p class="mute small">«Hạn chế» tính vào hạn mức nhóm Giải trí. Khi một trang bị chặn, bé thấy trang giải thích lý do và có nút xin phụ huynh.</p>
 <button class="btn">Lưu bộ lọc</button></form>
+<div class="grid">
+<div class="card"><h2>Tên miền luôn cho phép (Ngoại lệ)</h2>
+<p class="mute small">Luôn mở kể cả khi danh mục bị chặn hoặc máy đang khóa.</p>
+{% for dom in pol.get("exempt", []) %}<div class="row"><span class="grow">{{ dom }}</span>
+ <form method="post" action="/children/{{ c.id }}/web/domains/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_type" value="exempt"><input type="hidden" name="domain" value="{{ dom }}"><button class="btn ghost">Gỡ</button></form></div>
+{% else %}<p class="mute small">Chưa có tên miền ngoại lệ.</p>{% endfor %}
+<form class="row" method="post" action="/children/{{ c.id }}/web/domains/add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_type" value="exempt">
+ <input name="domain" placeholder="ví dụ: olm.vn" required maxlength="100" class="grow"><button class="btn">Thêm</button></form></div>
+<div class="card"><h2>Tên miền chặn thủ công</h2>
+<p class="mute small">Luôn chặn tên miền này và tên miền con (trừ cổng giáo dục/khẩn cấp NT6).</p>
+{% for dom in pol.get("custom_block", []) %}<div class="row"><span class="grow">{{ dom }}</span>
+ <form method="post" action="/children/{{ c.id }}/web/domains/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_type" value="custom_block"><input type="hidden" name="domain" value="{{ dom }}"><button class="btn ghost">Gỡ</button></form></div>
+{% else %}<p class="mute small">Chưa có tên miền chặn thủ công.</p>{% endfor %}
+<form class="row" method="post" action="/children/{{ c.id }}/web/domains/add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_type" value="custom_block">
+ <input name="domain" placeholder="ví dụ: tiktok.com" required maxlength="100" class="grow"><button class="btn danger">Chặn</button></form></div>
+</div>
 
 {% elif tab == "report" %}
 <h1>Báo cáo</h1>
@@ -97,7 +117,16 @@
 {% elif tab == "remote" %}
 <h1>Điều khiển từ xa</h1>
 <p class="mute">Lệnh tới máy đang online trong vài giây. Máy ngoại tuyến sẽ nhận khi kết nối lại. Mọi lệnh đều được ghi nhật ký và bé thấy thông báo trên máy.</p>
-<div class="card"><h2>Thiết bị</h2>{% for d in devs %}<div class="row"><b class="grow">{{ d.name }}</b><span class="tag {{ 'on' if online else 'off' }}">{{ "online" if online else "ngoại tuyến" }}</span></div>
+<div class="card"><h2>Thiết bị</h2>{% for d in devs %}<div class="row">
+ <div class="grow"><b>{{ d.name }}</b>
+  <p class="mute small">{% if d.last_seen %}Hoạt động cuối: {{ d.last_seen.strftime("%d/%m %H:%M") }}{% else %}Chưa ghi nhận hoạt động{% endif %}</p></div>
+ <span class="tag {{ 'on' if d.online else 'off' }}">{{ "online" if d.online else "ngoại tuyến" }}</span>
+ <form method="post" action="/children/{{ c.id }}/devices/{{ d.id }}/rename" style="display:flex;gap:.35rem;align-items:center">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input name="name" value="{{ d.name }}" maxlength="40" size="14" aria-label="Tên thiết bị mới" required>
+  <button class="btn ghost">Đổi tên</button></form>
+ <form method="post" action="/children/{{ c.id }}/devices/{{ d.id }}/revoke" onsubmit="return confirm('Thu hồi thiết bị {{ d.name }}? Máy sẽ ngừng đồng bộ cho đến khi ghép đôi lại.')">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger">Thu hồi</button></form></div>
 {% else %}<p class="mute">Chưa ghép đôi máy nào. Vào «Hồ sơ &amp; Độ tuổi» để tạo mã ghép đôi.</p>{% endfor %}</div>
 <div class="card row">
  <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="lock"><button class="btn danger">Khóa máy ngay</button></form>
@@ -117,4 +146,36 @@
 <form class="card" method="post" action="/children/{{ c.id }}/wipe" onsubmit="return confirm('Xóa toàn bộ dữ liệu hoạt động của {{ c.name }}? Không thể hoàn tác.')"><input type="hidden" name="csrf" value="{{ csrf }}">
  <h2>Xóa dữ liệu</h2><p class="mute">Xóa toàn bộ lịch sử hoạt động và yêu cầu của {{ c.name }}, cả trên máy của bé.</p><button class="btn danger">Xóa toàn bộ dữ liệu</button></form>
 {% endif %}
-</main></div>{% endblock %}
+</main></div>
+<script>
+(() => {
+  let seenReq = {{ reqs[0].id if reqs and reqs[0].status == "pending" else 0 }};
+  let seenAnom = {{ (anomalies[0].event_id | tojson) if anomalies else '""' }};
+  const badge = document.getElementById("req-badge");
+  const banner = document.getElementById("live-banner");
+  const showBanner = (html) => { banner.innerHTML = html; banner.style.display = "block"; };
+  async function pollLive() {
+    try {
+      const r = await fetch("/children/{{ c.id }}/live", {credentials: "same-origin"});
+      if (!r.ok) return;
+      const d = await r.json();
+      if (badge) {
+        badge.textContent = d.pending;
+        badge.style.display = d.pending > 0 ? "" : "none";
+      }
+      if (d.latest_request && d.latest_request.id > seenReq) {
+        seenReq = d.latest_request.id;
+        const lr = d.latest_request;
+        const desc = lr.kind === "more_time" ? `xin thêm ${lr.minutes} phút`
+          : lr.kind === "unblock_domain" ? `xin mở trang ${lr.subject}` : `xin mở ứng dụng ${lr.subject}`;
+        showBanner(`<b>Yêu cầu mới từ {{ c.name }}:</b> ${desc}. <a href="/children/{{ c.id }}?tab=requests">Xem &amp; duyệt ngay</a>`);
+      } else if (d.latest_anomaly && d.latest_anomaly.event_id !== seenAnom) {
+        seenAnom = d.latest_anomaly.event_id;
+        const label = d.latest_anomaly.type === "clock_anomaly" ? "Phát hiện lệch/chỉnh giờ hệ thống" : "Dịch vụ Agent vừa bị dừng";
+        showBanner(`<b>Cảnh báo:</b> ${label}. <a href="/children/{{ c.id }}?tab=overview">Xem chi tiết</a>`);
+      }
+    } catch (_) {}
+  }
+  setInterval(pollLive, 5000);
+})();
+</script>{% endblock %}

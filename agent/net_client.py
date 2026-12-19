@@ -117,6 +117,20 @@ class AgentNetClient:
         )
         return r.json() if r.status_code == 200 else None
 
+    def get_my_report(self) -> dict | None:
+        try:
+            r = self._req("GET", "/api/device/me/report")
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
+    def get_my_audit(self) -> list[dict] | None:
+        try:
+            r = self._req("GET", "/api/device/me/audit")
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
     def get_effective_policy(self) -> tuple[dict | None, str]:
         """Trả về (policy, status) khi xét chế độ offline hết hạn (fail-open / fail-closed)."""
         pol, _sig, cached_at = self.store.load_policy()

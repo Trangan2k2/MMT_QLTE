@@ -1,4 +1,4 @@
-import os, re, json, base64, hashlib, secrets, asyncio, datetime as dt
+import os, re, csv, io, json, base64, hashlib, secrets, asyncio, datetime as dt
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -21,6 +21,8 @@ WEB_CATS = [("education", "Giáo dục & học liệu"), ("entertainment", "Gi�
             ("inappropriate", "Không phù hợp lứa tuổi"), ("unclassified", "Chưa phân loại")]
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 EXE = re.compile(r"^[A-Za-z0-9._-]{1,60}$")
+DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+PERMANENT_EXEMPT = {"edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"}
 ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 # ---------- tiện ích ----------
@@ -71,7 +73,7 @@ def default_policy(age):
                     "social": "block" if age < 12 else "limit", "games": "limit",
                     "inappropriate": "block", "unclassified": "limit" if age < 10 else "allow"},
             "safesearch": True, "exempt": ["edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"],
-            "owner_note": "Do phụ huynh đặt"}
+            "custom_block": [], "owner_note": "Do phụ huynh đặt"}
 
 def latest(db, cid):
     return db.scalar(select(Policy).where(Policy.child_id == cid).order_by(Policy.version.desc()).limit(1))
@@ -87,8 +89,13 @@ def issue(db, child, body, actor, ipaddr, action="policy_update"):
 
 def changes(old, new):
     if not old: return ["tạo mới"]
-    o, n = json.loads(old), json.loads(new)
-    return [k for k in n if k not in ("version", "issued_at") and o.get(k) != n[k]]
+    try:
+        o, n = json.loads(old), json.loads(new)
+        if isinstance(o, dict) and isinstance(n, dict):
+            return [k for k in n if k not in ("version", "issued_at") and o.get(k) != n[k]]
+    except (ValueError, TypeError):
+        pass
+    return [f"{old} -> {new}"] if new else [str(old)]
 
 def mins(t): h, m = t.split(":"); return int(h) * 60 + int(m)
 
@@ -253,17 +260,61 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
     c = own_child(db, p, cid)
     pol = json.loads(latest(db, cid).body); st = stats(db, cid, pol)
     gs, nowpct = groups_view(pol, st)
-    devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
-    online = any(d.last_seen and now() - d.last_seen < dt.timedelta(minutes=3) for d in devs)
+    devs_raw = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
+    devs = [dict(id=d.id, name=d.name, online=is_device_online(d), last_seen=d.last_seen + TZ if d.last_seen else None)
+            for d in devs_raw]
+    online = any(d["online"] for d in devs)
     reqs = db.scalars(select(Req).where(Req.child_id == cid).order_by(Req.id.desc()).limit(30)).all()
+    since_7d = (now() - dt.timedelta(days=7)).isoformat()
+    anomalies = [
+        dict(event_id=e.event_id, type=e.type, subject=e.subject, ts=dt.datetime.fromisoformat(e.ts) + TZ)
+        for e in db.scalars(
+            select(Ev).where(Ev.child_id == cid, Ev.ts >= since_7d, Ev.type.in_(["clock_anomaly", "agent_stopped"]))
+            .order_by(Ev.ts.desc()).limit(10)
+        )
+    ]
     log = [dict(ts=a.ts + TZ, actor=a.actor, action=a.action, what=changes(a.old, a.new) if a.new else [])
            for a in db.scalars(select(Audit).where(Audit.target == f"child:{cid}").order_by(Audit.id.desc()).limit(15))]
     return page(request, "child.html", c=c, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
                 tab=tab, pol=pol, st=st, gs=gs, nowpct=nowpct, devs=devs, online=online, reqs=reqs,
-                pending=sum(r.status == "pending" for r in reqs), log=log, code=code,
+                pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code,
                 WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
 
+@app.get("/children/{cid}/live")
+def child_live(cid: int, p=Depends(parent_of), db=Depends(get_db)):
+    own_child(db, p, cid)
+    devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
+    pending_reqs = db.scalars(select(Req).where(Req.child_id == cid, Req.status == "pending").order_by(Req.id.desc())).all()
+    latest_req = (
+        {"id": pending_reqs[0].id, "kind": pending_reqs[0].kind, "subject": pending_reqs[0].subject,
+         "minutes": pending_reqs[0].minutes, "reason": pending_reqs[0].reason}
+        if pending_reqs else None
+    )
+    since_24h = (now() - dt.timedelta(hours=24)).isoformat()
+    anoms = db.scalars(
+        select(Ev).where(Ev.child_id == cid, Ev.ts >= since_24h, Ev.type.in_(["clock_anomaly", "agent_stopped"]))
+        .order_by(Ev.ts.desc()).limit(10)
+    ).all()
+    latest_anom = (
+        {"event_id": anoms[0].event_id, "type": anoms[0].type, "subject": anoms[0].subject, "ts": anoms[0].ts}
+        if anoms else None
+    )
+    return {
+        "pending": len(pending_reqs),
+        "latest_request": latest_req,
+        "online": any(is_device_online(d) for d in devs),
+        "anomalies": len(anoms),
+        "latest_anomaly": latest_anom,
+    }
+
 live: dict[int, WebSocket] = {}   # thiết bị đang giữ kết nối WebSocket
+
+def is_device_online(d: Device) -> bool:
+    return d.id in live or bool(d.last_seen and now() - d.last_seen < dt.timedelta(minutes=3))
+
+def _csv_safe(val) -> str:
+    s = str(val)
+    return "'" + s if s and s[0] in ("=", "+", "-", "@", "\t", "\r") else s
 
 async def push_device_ws(did: int, payload: dict):
     if ws := live.get(did):
@@ -313,14 +364,16 @@ async def set_schedule(cid: int, request: Request, p=Depends(parent_of), ok=Depe
 def report_csv(cid: int, p=Depends(parent_of), db=Depends(get_db)):
     c = own_child(db, p, cid)
     pol = json.loads(latest(db, cid).body); st = stats(db, cid, pol)
-    lines = ["Loai,Ten,Gia_tri"]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Loai", "Ten", "Gia_tri"])
     for t in st["top"]:
-        lines.append(f"App,\"{t['name']}\",{t['min']}m")
+        w.writerow(["App", _csv_safe(t["name"]), f"{t['min']}m"])
     for dm in st["top_domains"]:
-        lines.append(f"Domain,\"{dm['domain']}\",{dm['count']}")
-    lines.append(f"BlockedApps,7d,{st['blocked_apps']}")
-    lines.append(f"BlockedDomains,7d,{st['blocked_domains']}")
-    return PlainTextResponse("\n".join(lines), media_type="text/csv; charset=utf-8",
+        w.writerow(["Domain", _csv_safe(dm["domain"]), dm["count"]])
+    w.writerow(["BlockedApps", "7d", st["blocked_apps"]])
+    w.writerow(["BlockedDomains", "7d", st["blocked_domains"]])
+    return PlainTextResponse(buf.getvalue(), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": f'attachment; filename="report_child_{c.id}.csv"'})
 
 @app.post("/children/{cid}/apps/toggle")
@@ -328,6 +381,12 @@ async def app_toggle(cid: int, request: Request, exe: str = Form(...), p=Depends
     def fn(b):
         for a in b["apps"]:
             if a["exe"] == exe: a["enabled"] = not a["enabled"]
+    return await mutate(db, p, request, cid, "apps", fn)
+
+@app.post("/children/{cid}/apps/delete")
+async def app_delete(cid: int, request: Request, exe: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    def fn(b):
+        b["apps"] = [a for a in b["apps"] if a["exe"].lower() != exe.lower()]
     return await mutate(db, p, request, cid, "apps", fn)
 
 @app.post("/children/{cid}/apps/add")
@@ -348,6 +407,53 @@ async def set_web(cid: int, request: Request, p=Depends(parent_of), ok=Depends(v
             if f.get("cat_" + k) in ("block", "limit", "allow"): b["web"][k] = f["cat_" + k]
         b["safesearch"] = bool(f.get("safesearch"))
     return await mutate(db, p, request, cid, "web", fn)
+
+@app.post("/children/{cid}/web/domains/add")
+async def web_domain_add(cid: int, request: Request, list_type: Literal["exempt", "custom_block"] = Form(...),
+                         domain: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    dom = domain.strip().lower().strip(".")
+    if not DOMAIN_RE.match(dom) or len(dom) > 100:
+        raise HTTPException(422, "Tên miền không hợp lệ (chỉ nhập tên miền, ví dụ example.com)")
+    if list_type == "custom_block" and any(dom == ex or dom.endswith("." + ex) for ex in PERMANENT_EXEMPT):
+        raise HTTPException(422, "Không thể chặn tên miền miễn chặn vĩnh viễn (NT6)")
+    other = "custom_block" if list_type == "exempt" else "exempt"
+    def fn(b):
+        lst = b.setdefault(list_type, [])
+        if dom not in lst: lst.append(dom)
+        if other in b: b[other] = [x for x in b[other] if x.lower().strip(".") != dom]
+    return await mutate(db, p, request, cid, "web", fn)
+
+@app.post("/children/{cid}/web/domains/remove")
+async def web_domain_remove(cid: int, request: Request, list_type: Literal["exempt", "custom_block"] = Form(...),
+                            domain: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    dom = domain.strip().lower().strip(".")
+    def fn(b):
+        b[list_type] = [x for x in b.get(list_type, []) if x.lower().strip(".") != dom]
+    return await mutate(db, p, request, cid, "web", fn)
+
+@app.post("/children/{cid}/devices/{did}/rename")
+def device_rename(cid: int, did: int, request: Request, name: str = Form(...), p=Depends(parent_of),
+                  ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid)
+    d = db.scalar(select(Device).where(Device.id == did, Device.child_id == cid, Device.revoked == False))  # noqa: E712
+    if not d: raise HTTPException(404)
+    old_name = d.name
+    d.name = name.strip()[:40] or d.name
+    audit(db, ip(request), f"parent:{p.id}", "device_renamed", f"child:{cid}", old_name, d.name); db.commit()
+    return RedirectResponse(f"/children/{cid}?tab=remote", 303)
+
+@app.post("/children/{cid}/devices/{did}/revoke")
+async def device_revoke(cid: int, did: int, request: Request, p=Depends(parent_of),
+                        ok=Depends(verify_csrf), db=Depends(get_db)):
+    own_child(db, p, cid)
+    d = db.scalar(select(Device).where(Device.id == did, Device.child_id == cid, Device.revoked == False))  # noqa: E712
+    if not d: raise HTTPException(404)
+    d.revoked = True
+    audit(db, ip(request), f"parent:{p.id}", "device_revoked", f"child:{cid}", d.name, "revoked"); db.commit()
+    if ws := live.pop(did, None):
+        try: await ws.close(code=4401)
+        except Exception: pass
+    return RedirectResponse(f"/children/{cid}?tab=remote", 303)
 
 @app.post("/children/{cid}/profile")
 def set_profile(cid: int, request: Request, name: str = Form(...), age: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):

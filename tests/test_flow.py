@@ -103,3 +103,73 @@ def test_kid_web():
     assert "Máy đang bị phụ huynh khóa" in k.get("/kid/home").text
     assert "cannot" not in k.post("/kid/simulate", data={"csrf": kt, "exe": "math.exe", "minutes": 5}, follow_redirects=True).text
     assert "chưa dùng được" in k.get("/kid/home?m=locked").text
+
+
+def test_device_app_domain_management_and_safe_csv():
+    c = TestClient(app); cid, t = setup(c, "mgmt@b.vn")
+    d1 = pair(c, cid, t); d2 = pair(c, cid, t)
+    h1 = {"Authorization": "Bearer " + d1["token"]}
+    h2 = {"Authorization": "Bearer " + d2["token"]}
+
+    # Chỉ d1 heartbeat -> trên tab remote d1 online, d2 ngoại tuyến
+    c.post("/api/device/heartbeat", headers=h1, json={"policy_version": 1})
+    remote_html = c.get(f"/children/{cid}?tab=remote").text
+    assert "online" in remote_html and "ngoại tuyến" in remote_html
+
+    # Đổi tên và thu hồi thiết bị d2 -> d2 bị 401 ở API & refresh
+    r_ren = c.post(f"/children/{cid}/devices/{d2['device_id']}/rename", data={"csrf": t, "name": "Laptop Học Tập"}, follow_redirects=True)
+    assert r_ren.status_code == 200 and "Laptop Học Tập" in r_ren.text
+    assert c.post(f"/children/{cid}/devices/{d2['device_id']}/revoke", data={"csrf": t}, follow_redirects=True).status_code == 200
+    assert c.get("/api/device/policy", headers=h2).status_code == 401
+    assert c.post("/api/device/refresh", json={"refresh_token": d2["refresh_token"]}).status_code == 401
+    assert c.get(f"/children/{cid}?tab=profile").status_code == 200  # audit log không lỗi JSON
+
+    # Thêm và xóa ứng dụng
+    c.post(f"/children/{cid}/apps/add", data={"csrf": t, "name": '=SUM(A1), "App"', "exe": "calc.exe", "group": "study"})
+    ev = {"event_id": "01HXCSV00001", "ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+          "type": "app_stop", "subject": "calc.exe", "duration_sec": 600}
+    c.post("/api/device/events", headers=h1, json={"events": [ev]})
+    csv_text = c.get(f"/children/{cid}/report.csv").text
+    assert "'=SUM(A1), \"\"App\"\"" in csv_text
+
+    c.post(f"/children/{cid}/apps/delete", data={"csrf": t, "exe": "calc.exe"})
+    pol = c.get("/api/device/policy", headers=h1).json()["policy"]
+    assert all(a["exe"] != "calc.exe" for a in pol["apps"])
+
+    # Quản lý danh sách tên miền exempt & custom_block
+    assert c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "111.gov.vn"}).status_code == 422
+    assert c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "https://bad.com/path"}).status_code == 422
+    c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "example-game.com"})
+    c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "exempt", "domain": "study-portal.vn"})
+    pol = c.get("/api/device/policy", headers=h1).json()["policy"]
+    assert "example-game.com" in pol["custom_block"] and "study-portal.vn" in pol["exempt"]
+    c.post(f"/children/{cid}/web/domains/remove", data={"csrf": t, "list_type": "custom_block", "domain": "example-game.com"})
+    pol2 = c.get("/api/device/policy", headers=h1).json()["policy"]
+    assert "example-game.com" not in pol2["custom_block"]
+
+
+def test_parent_live_notifications_and_anomalies():
+    c1, c2 = TestClient(app), TestClient(app)
+    cid, t = setup(c1, "live1@b.vn"); setup(c2, "live2@b.vn")
+    dev = pair(c1, cid, t)
+    H = {"Authorization": "Bearer " + dev["token"]}
+
+    # Chống IDOR trên /live
+    assert c2.get(f"/children/{cid}/live").status_code == 404
+    live0 = c1.get(f"/children/{cid}/live").json()
+    assert live0["pending"] == 0 and live0["anomalies"] == 0
+
+    # Bé gửi yêu cầu và gửi sự kiện chỉnh giờ bất thường
+    c1.post("/api/device/requests", headers=H, json={"kind": "unblock_domain", "subject": "olm.vn", "reason": "Học bài"})
+    c1.post("/api/device/events", headers=H, json={"events": [{
+        "event_id": "01HXANOM0001",
+        "ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "type": "clock_anomaly",
+        "subject": "rollback",
+        "duration_sec": 0,
+    }]})
+
+    live1 = c1.get(f"/children/{cid}/live").json()
+    assert live1["pending"] == 1 and live1["latest_request"]["subject"] == "olm.vn"
+    assert live1["anomalies"] == 1 and live1["latest_anomaly"]["type"] == "clock_anomaly"
+    assert "Lệch / chỉnh giờ hệ thống" in c1.get(f"/children/{cid}?tab=overview").text

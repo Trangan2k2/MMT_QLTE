@@ -3,7 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, simpledialog
+from tkinter import messagebox, simpledialog, ttk
 import httpx
 
 from .config import DEFAULT_DATA_DIR, LOCAL_IPC_PORT
@@ -26,6 +26,69 @@ def resolve_ipc_token(ipc_token: str = "", data_dir: str | Path = DEFAULT_DATA_D
     return ""
 
 
+def format_alert_message(alert: dict) -> str:
+    kind = alert.get("kind", "")
+    subj = alert.get("subject", "")
+    detail = alert.get("detail", "")
+    ts = alert.get("ts", "")
+    prefix = f"[{ts}] " if ts else ""
+    if kind == "quota_warning":
+        return f"{prefix}Sắp hết thời gian dùng máy hôm nay (mốc {subj})."
+    if kind == "locked":
+        return f"{prefix}Đã hết thời gian dùng máy hôm nay. Em có thể bấm «Xin thêm giờ»."
+    if kind == "blocked_domain":
+        reason = f" ({detail})" if detail else ""
+        return f"{prefix}Trang {subj} vừa bị chặn{reason}."
+    if kind == "blocked_app":
+        reason = f" ({detail})" if detail else ""
+        return f"{prefix}Ứng dụng {subj} vừa bị chặn{reason}."
+    if kind == "clock_anomaly":
+        return f"{prefix}Phát hiện giờ hệ thống thay đổi bất thường."
+    return f"{prefix}{kind}: {subj}"
+
+
+def format_report_text(rep: dict) -> str:
+    lines = []
+    if rep.get("offline"):
+        lines.append("(Đang ngoại tuyến — hiển thị số liệu cục bộ)")
+    used = rep.get("used_today", 0)
+    lim = rep.get("daily_limit_min", 0)
+    lines.append(f"Hôm nay đã dùng: {used} phút / {lim} phút")
+    lines.append(f"Số lần bị chặn (7 ngày): {rep.get('blocked_apps', 0)} app · {rep.get('blocked_domains', 0)} trang web")
+    lines.append("")
+    lines.append("Top ứng dụng (7 ngày qua):")
+    top_apps = rep.get("top") or []
+    if top_apps:
+        for item in top_apps:
+            lines.append(f"  • {item.get('name', '?')} ({item.get('group', 'khác')}): {item.get('min', 0)} phút")
+    else:
+        lines.append("  (Chưa có dữ liệu)")
+    lines.append("")
+    lines.append("Top tên miền (7 ngày qua):")
+    top_doms = rep.get("top_domains") or []
+    if top_doms:
+        for dm in top_doms:
+            lines.append(f"  • {dm.get('domain', '?')}: {dm.get('count', 0)} lượt")
+    else:
+        lines.append("  (Chưa có dữ liệu)")
+    return "\n".join(lines)
+
+
+def format_audit_text(items: list[dict], offline: bool = False) -> str:
+    if offline:
+        return "Không tải được nhật ký thay đổi luật vì máy đang ngoại tuyến."
+    if not items:
+        return "Chưa có nhật ký thay đổi luật nào."
+    lines = []
+    for it in items:
+        ts = str(it.get("ts", ""))[:16].replace("T", " ")
+        action = it.get("action", "")
+        changed = ", ".join(it.get("changed") or [])
+        suffix = f" ({changed})" if changed else ""
+        lines.append(f"[{ts}] {action}{suffix}")
+    return "\n".join(lines)
+
+
 class TrayApp:
     def __init__(
         self,
@@ -37,18 +100,29 @@ class TrayApp:
         self.data_dir = Path(data_dir)
         self._explicit_token = ipc_token
         self.headers: dict[str, str] = {}
+        self._last_alert_id = 0
+        self._last_blocked: dict | None = None
         self._refresh_headers()
 
         self.root = tk.Tk()
         self.root.title("Người Bạn Đồng Hành — Máy của em")
-        self.root.geometry("480x440")
+        self.root.geometry("540x500")
         self.status_var = tk.StringVar(value="Đang kết nối với dịch vụ...")
         self.info_var = tk.StringVar(value="")
+        self.alert_var = tk.StringVar(value="")
 
-        tk.Label(self.root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(12, 2))
-        tk.Label(self.root, textvariable=self.status_var, fg="#0f766e", font=("Segoe UI", 11, "bold")).pack(pady=4)
+        tk.Label(self.root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(10, 2))
+        tk.Label(self.root, textvariable=self.status_var, fg="#0f766e", font=("Segoe UI", 11, "bold")).pack(pady=2)
+
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, padx=10, pady=8)
+
+        # Tab 1: Tổng quan & Đối thoại (NT1, NT3)
+        tab_home = tk.Frame(self.tabs)
+        self.tabs.add(tab_home, text="Tổng quan")
+
         tk.Label(
-            self.root,
+            tab_home,
             text=(
                 "Ứng dụng này ghi nhận gì về em:\n"
                 "• Tên ứng dụng em dùng và tổng số phút.\n"
@@ -59,18 +133,56 @@ class TrayApp:
             bg="#eef3f1",
             padx=10,
             pady=8,
-        ).pack(fill="x", padx=14, pady=8)
+        ).pack(fill="x", padx=10, pady=8)
 
-        tk.Label(self.root, textvariable=self.info_var, justify="left", wraplength=440).pack(pady=6, padx=14)
+        tk.Label(tab_home, textvariable=self.info_var, justify="left", wraplength=490).pack(pady=4, padx=10)
 
-        btn_frame = tk.Frame(self.root)
+        self.alert_frame = tk.Frame(tab_home, bg="#fef3c7", padx=8, pady=6)
+        self.alert_label = tk.Label(
+            self.alert_frame, textvariable=self.alert_var, bg="#fef3c7", fg="#92400e", justify="left", wraplength=360
+        )
+        self.alert_label.pack(side="left", fill="x", expand=True)
+        self.quick_btn = tk.Button(
+            self.alert_frame, text="Xin mở ngay", command=self.ask_quick_unblock, bg="#b45309", fg="white", padx=8
+        )
+
+        btn_frame = tk.Frame(tab_home)
         btn_frame.pack(pady=10)
         tk.Button(
             btn_frame, text="Xin thêm giờ", command=self.ask_more_time, bg="#0f766e", fg="white", padx=10
         ).pack(side="left", padx=5)
         tk.Button(btn_frame, text="Xin mở ứng dụng", command=self.ask_open_app, padx=10).pack(side="left", padx=5)
         tk.Button(btn_frame, text="Trang bị chặn nhầm?", command=self.ask_unblock, padx=10).pack(side="left", padx=5)
+
+        # Tab 2: Báo cáo của em (NT5)
+        tab_report = tk.Frame(self.tabs)
+        self.tabs.add(tab_report, text="Báo cáo của em")
+        tk.Button(tab_report, text="Làm mới báo cáo", command=self.refresh_report, padx=8).pack(anchor="e", padx=10, pady=6)
+        self.report_text = tk.Text(tab_report, wrap="word", state="disabled", font=("Segoe UI", 9))
+        self.report_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        # Tab 3: Nhật ký thay đổi luật (NT5)
+        tab_audit = tk.Frame(self.tabs)
+        self.tabs.add(tab_audit, text="Nhật ký luật")
+        tk.Button(tab_audit, text="Làm mới nhật ký", command=self.refresh_audit, padx=8).pack(anchor="e", padx=10, pady=6)
+        self.audit_text = tk.Text(tab_audit, wrap="word", state="disabled", font=("Segoe UI", 9))
+        self.audit_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._poll()
+
+    def _set_text(self, widget: tk.Text, content: str):
+        widget.config(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", content)
+        widget.config(state="disabled")
+
+    def _on_tab_changed(self, _event=None):
+        idx = self.tabs.index(self.tabs.select())
+        if idx == 1:
+            self.refresh_report()
+        elif idx == 2:
+            self.refresh_audit()
 
     def _refresh_headers(self):
         tok = resolve_ipc_token(self._explicit_token, self.data_dir)
@@ -79,10 +191,10 @@ class TrayApp:
     def _ipc_get(self, path: str) -> httpx.Response:
         if not self.headers.get("X-IPC-Token"):
             self._refresh_headers()
-        r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=1.5)
+        r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=2.0)
         if r.status_code == 403 and not self._explicit_token:
             self._refresh_headers()
-            r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=1.5)
+            r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=2.0)
         return r
 
     def _ipc_post(self, path: str, payload: dict) -> httpx.Response:
@@ -94,6 +206,24 @@ class TrayApp:
             r = httpx.post(f"{self.base}{path}", headers=self.headers, json=payload, timeout=3.0)
         r.raise_for_status()
         return r
+
+    def _handle_alerts(self, alerts: list[dict]):
+        new_alerts = [a for a in alerts if int(a.get("id", 0)) > self._last_alert_id]
+        if not new_alerts:
+            return
+        self._last_alert_id = max(int(a.get("id", 0)) for a in new_alerts)
+        latest = new_alerts[-1]
+        self.alert_var.set(format_alert_message(latest))
+        self.alert_frame.pack(fill="x", padx=10, pady=6)
+        if latest.get("kind") in ("blocked_domain", "blocked_app") and latest.get("subject"):
+            self._last_blocked = latest
+            self.quick_btn.pack(side="right", padx=(6, 0))
+        else:
+            self._last_blocked = None
+            self.quick_btn.pack_forget()
+        for a in new_alerts:
+            if a.get("kind") in ("quota_warning", "locked"):
+                messagebox.showwarning("Thông báo thời gian", format_alert_message(a))
 
     def _poll(self):
         try:
@@ -107,11 +237,47 @@ class TrayApp:
                 self.info_var.set(
                     f"Phiên bản luật: v{d.get('policy_version', 0)} · Hàng đợi sự kiện: {d.get('queued', 0)}"
                 )
+                self._handle_alerts(d.get("alerts") or [])
             elif r.status_code == 403:
                 self.status_var.set("Chưa xác thực được khóa IPC cục bộ")
         except Exception:
             self.status_var.set("Không kết nối được tới Service cục bộ")
         self.root.after(3000, self._poll)
+
+    def refresh_report(self):
+        try:
+            r = self._ipc_get("/report")
+            if r.status_code == 200:
+                self._set_text(self.report_text, format_report_text(r.json()))
+            else:
+                self._set_text(self.report_text, f"Không tải được báo cáo (mã {r.status_code}).")
+        except Exception as e:
+            self._set_text(self.report_text, f"Lỗi kết nối Service cục bộ: {e}")
+
+    def refresh_audit(self):
+        try:
+            r = self._ipc_get("/audit")
+            if r.status_code == 200:
+                d = r.json()
+                self._set_text(self.audit_text, format_audit_text(d.get("items") or [], offline=bool(d.get("offline"))))
+            else:
+                self._set_text(self.audit_text, f"Không tải được nhật ký (mã {r.status_code}).")
+        except Exception as e:
+            self._set_text(self.audit_text, f"Lỗi kết nối Service cục bộ: {e}")
+
+    def ask_quick_unblock(self):
+        if not self._last_blocked:
+            return
+        kind = "unblock_domain" if self._last_blocked["kind"] == "blocked_domain" else "open_app"
+        subj = self._last_blocked.get("subject", "")
+        reason = simpledialog.askstring("Lý do", f"Vì sao em muốn mở {subj}?")
+        if not reason:
+            return
+        try:
+            self._ipc_post("/request", {"kind": kind, "subject": subj, "reason": reason})
+            messagebox.showinfo("Đã gửi", f"Đã gửi yêu cầu mở {subj} tới phụ huynh.")
+        except Exception as e:
+            messagebox.showerror("Lỗi", str(e))
 
     def ask_more_time(self):
         mins = simpledialog.askinteger(

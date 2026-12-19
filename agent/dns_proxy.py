@@ -59,6 +59,11 @@ def decide_domain(
     if match_domain_suffix(d, DOH_ENDPOINTS):
         return "block", "doh_endpoint"
 
+    # 2.5. Danh sách tên miền chặn thủ công của phụ huynh
+    custom_block = {x.lower().strip(".") for x in policy.get("custom_block", []) if x}
+    if match_domain_suffix(d, custom_block):
+        return "block", "parent_block"
+
     # 3. Phân loại 6 nhóm & kiểm tra trạng thái khóa máy / hạn mức "limit"
     cat = classify_domain(d, catalog)
     rule = policy.get("web", {}).get(cat, "allow")

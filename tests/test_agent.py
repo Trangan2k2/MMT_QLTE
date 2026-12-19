@@ -362,6 +362,12 @@ def test_dns_limit_and_locked_enforcement():
     assert decide_domain("hcmus.edu.vn", pol, cat, locked_state) == ("allow", "nt6_exempt")
     assert decide_domain("olm.vn", pol, cat, locked_state) == ("allow", "parent_exempt")
 
+    # Chặn thủ công (custom_block) chặn cả tên miền con, nhưng không vượt qua NT6 và exempt
+    pol_cb = {**pol, "custom_block": ["khanacademy.org", "111.gov.vn", "olm.vn"]}
+    assert decide_domain("vi.khanacademy.org", pol_cb, cat, open_state) == ("block", "parent_block")
+    assert decide_domain("111.gov.vn", pol_cb, cat, open_state) == ("allow", "nt6_exempt")
+    assert decide_domain("olm.vn", pol_cb, cat, open_state) == ("allow", "parent_exempt")
+
 
 def test_command_dedup_and_quota_auto_unlock():
     from agent.service import AgentRunner
@@ -379,5 +385,47 @@ def test_command_dedup_and_quota_auto_unlock():
         runner._apply_command(cmd)  # Gửi trùng qua cả WS lẫn Heartbeat không được cộng đôi
         assert runner.extra_min == 15
         assert not runner.locked
+    finally:
+        runner.stop()
+
+
+def test_ipc_report_audit_alerts_and_tray_formatters():
+    import re
+    import httpx
+    from agent.service import AgentRunner
+    from agent.tray_ui import format_alert_message, format_audit_text, format_report_text
+
+    c = TestClient(app)
+    c.post("/register", data={"email": "traynt5@b.vn", "password": "matkhau-dai-123"}, follow_redirects=False)
+    t = re.search(r'name="csrf" value="([0-9a-f]+)"', c.get("/dashboard").text).group(1)
+    r = c.post("/children", data={"csrf": t, "name": "Bé Minh", "age": 12}, follow_redirects=True)
+    cid = int(re.search(r"/children/(\d+)", str(r.url)).group(1))
+    t = re.search(r'name="csrf" value="([0-9a-f]+)"', r.text).group(1)
+    code = re.search(r'class="code">([A-Z0-9]{8})', c.post(f"/children/{cid}/enroll", data={"csrf": t}, follow_redirects=True).text).group(1)
+
+    tmp_dir = Path(tempfile.mkdtemp())
+    runner = AgentRunner(server_url="http://testserver", data_dir=tmp_dir, dns_port=0, ipc_port=0)
+    runner.net.client = c
+    runner.net.enroll(code, "fp-tray-nt5")
+    runner._on_dns_event("blocked_domain", "tiktok.com", "social")
+    runner.record_alert("quota_warning", subject="5m")
+    runner._start_ipc()
+    try:
+        base = f"http://127.0.0.1:{runner.bound_ipc_port}"
+        hdr = {"X-IPC-Token": runner.ipc_token}
+
+        st = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
+        assert len(st["alerts"]) == 2
+        assert st["alerts"][0]["kind"] == "blocked_domain" and st["alerts"][0]["subject"] == "tiktok.com"
+        assert "tiktok.com" in format_alert_message(st["alerts"][0])
+        assert "5m" in format_alert_message(st["alerts"][1])
+
+        rep = httpx.get(f"{base}/report", headers=hdr, timeout=2.0).json()
+        assert not rep["offline"] and "daily_limit_min" in rep
+        assert "Hôm nay đã dùng:" in format_report_text(rep)
+
+        aud = httpx.get(f"{base}/audit", headers=hdr, timeout=2.0).json()
+        assert not aud["offline"] and len(aud["items"]) >= 1
+        assert "device_enrolled" in format_audit_text(aud["items"])
     finally:
         runner.stop()
