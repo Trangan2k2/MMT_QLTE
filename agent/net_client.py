@@ -52,6 +52,8 @@ class AgentNetClient:
         self.store.set_kv("access_token", data["token"])
         self.store.set_kv("refresh_token", data.get("refresh_token", ""))
         self.store.set_kv("pubkey", data["pubkey"])
+        self.store.set_kv("server_url", self.server_url)
+        self.store.set_kv("child_name", str(data.get("child_name", "")))
         return data
 
     def refresh_access_token(self) -> bool:

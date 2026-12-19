@@ -252,9 +252,13 @@
 (() => {
   let seenReq = {{ reqs[0].id if reqs and reqs[0].status == "pending" else 0 }};
   let seenAnom = {{ (anomalies[0].event_id | tojson) if anomalies else '""' }};
+  let seenDevs = {{ devs|length }};
   const badge = document.getElementById("req-badge");
   const banner = document.getElementById("live-banner");
   const showBanner = (html) => { banner.innerHTML = html; banner.style.display = "block"; };
+  const escHtml = (s) => String(s || "").replace(/[&<>"']/g, (ch) => (
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
+  ));
   async function pollLive() {
     try {
       const r = await fetch("/children/{{ c.id }}/live", {credentials: "same-origin"});
@@ -264,11 +268,15 @@
         badge.textContent = d.pending;
         badge.style.display = d.pending > 0 ? "" : "none";
       }
-      if (d.latest_request && d.latest_request.id > seenReq) {
+      if (typeof d.device_count === "number" && d.device_count > seenDevs) {
+        seenDevs = d.device_count;
+        const dname = escHtml(d.latest_device || "Thiết bị mới");
+        showBanner(`<b>Ghép đôi thành công:</b> ${dname} đã kết nối. <a href="/children/{{ c.id }}?tab=remote">Xem thiết bị vừa ghép đôi</a>`);
+      } else if (d.latest_request && d.latest_request.id > seenReq) {
         seenReq = d.latest_request.id;
         const lr = d.latest_request;
         const desc = lr.kind === "more_time" ? `xin thêm ${lr.minutes} phút`
-          : lr.kind === "unblock_domain" ? `xin mở trang ${lr.subject}` : `xin mở ứng dụng ${lr.subject}`;
+          : lr.kind === "unblock_domain" ? `xin mở trang ${escHtml(lr.subject)}` : `xin mở ứng dụng ${escHtml(lr.subject)}`;
         showBanner(`<b>Yêu cầu mới từ {{ c.name }}:</b> ${desc}. <a href="/children/{{ c.id }}?tab=requests">Xem &amp; duyệt ngay</a>`);
       } else if (d.latest_anomaly && d.latest_anomaly.event_id !== seenAnom) {
         seenAnom = d.latest_anomaly.event_id;

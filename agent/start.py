@@ -1,0 +1,328 @@
+"""Trình khởi chạy tự động 1 lệnh cho máy của bé (`python -m agent.start`).
+
+Tự động:
+1. Chọn thư mục dữ liệu cục bộ (không cần `export OGK_AGENT_DIR` / `$env:OGK_AGENT_DIR`).
+2. Lần đầu chưa ghép đôi: mở hộp thoại GUI (hoặc CLI khi `--no-gui`/headless)
+   nhập địa chỉ Server, tên máy, mã 8 ký tự và tick đồng ý (NT1).
+3. Tự nhớ địa chỉ Server trong `agent.db` cho các lần mở sau.
+4. Tự chọn cổng DNS trống (53 nếu có quyền Admin/root, ngược lại 15353/15354/15355
+   để tránh xung đột cổng 5353 của mDNS).
+5. Chống chạy trùng tiến trình: nếu dịch vụ Agent đã chạy sẵn trên cổng IPC thì chỉ mở Tray UI.
+6. Tự chạy `AgentRunner` nền và mở giao diện minh bạch `TrayApp`, tự dọn dẹp khi đóng cửa sổ.
+"""
+import argparse
+import ctypes
+import os
+from pathlib import Path
+import socket
+import sys
+import threading
+import time
+import httpx
+
+from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
+from .local_store import LocalStore
+from .net_client import AgentNetClient
+from .service import AgentRunner
+from .tray_ui import TrayApp, resolve_ipc_token
+
+FALLBACK_DNS_PORTS = (15353, 15354, 15355)
+
+
+def _is_writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".ogk_write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def resolve_data_dir(explicit_dir: str = "") -> Path:
+    """Ưu tiên: --data-dir -> OGK_AGENT_DIR -> %ProgramData%\\OpenGuardKids (Win Admin) -> ./agent_data."""
+    if explicit_dir and explicit_dir.strip():
+        return Path(explicit_dir.strip())
+    if env_dir := os.getenv("OGK_AGENT_DIR", "").strip():
+        return Path(env_dir)
+    if sys.platform == "win32" and _is_writable_dir(DEFAULT_DATA_DIR):
+        return DEFAULT_DATA_DIR
+    return Path.cwd() / "agent_data"
+
+
+def _is_admin() -> bool:
+    if sys.platform == "win32":
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _can_bind_udp(port: int) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def pick_dns_port(requested_port: int | None = None) -> int:
+    """Chọn cổng DNS rảnh: giữ nguyên nếu chỉ định; ưu tiên 53 khi có quyền Admin, ngược lại 15353+."""
+    if requested_port is not None:
+        return requested_port
+    if _is_admin() and _can_bind_udp(53):
+        return 53
+    for port in FALLBACK_DNS_PORTS:
+        if _can_bind_udp(port):
+            return port
+    return 0
+
+
+def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
+    """Kiểm tra đã có tiến trình Agent lắng nghe trên cổng IPC cục bộ hay chưa."""
+    tok = resolve_ipc_token(data_dir=data_dir)
+    headers = {"X-IPC-Token": tok} if tok else {}
+    try:
+        r = httpx.get(f"http://127.0.0.1:{ipc_port}/status", headers=headers, timeout=1.0)
+        return r.status_code in (200, 403)
+    except httpx.RequestError:
+        return False
+
+
+def is_enrolled(data_dir: Path) -> tuple[bool, str]:
+    """Trả về (đã_ghép_đôi, server_url_đã_lưu)."""
+    db_path = data_dir / "agent.db"
+    if not db_path.exists():
+        return False, ""
+    store = LocalStore(db_path)
+    try:
+        tok = store.get_kv("access_token")
+        srv = store.get_kv("server_url")
+        return bool(tok), srv
+    finally:
+        store.close()
+
+
+def enroll_device(
+    data_dir: Path,
+    server_url: str,
+    code: str,
+    device_name: str,
+    agreed: bool,
+    client_factory=None,
+) -> tuple[bool, str]:
+    """Thực hiện ghép đôi một lần (tuân thủ đồng thuận NT1). Trả về (thành_công, thông_báo)."""
+    if not agreed:
+        return False, "Em cần đọc giải thích và đồng ý trước khi ghép đôi (NT1)."
+    clean_code = code.strip().upper()
+    clean_url = server_url.strip().rstrip("/")
+    if not clean_url.startswith(("http://", "https://")):
+        return False, "Địa chỉ máy chủ phải bắt đầu bằng http:// hoặc https://."
+    if len(clean_code) < 4:
+        return False, "Vui lòng nhập mã ghép đôi 8 ký tự từ phụ huynh."
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    store = LocalStore(data_dir / "agent.db")
+    try:
+        net = client_factory(clean_url, store) if client_factory else AgentNetClient(clean_url, store)
+        name = device_name.strip() or socket.gethostname() or "Máy của bé"
+        res = net.enroll(clean_code, fingerprint=f"{sys.platform}-{socket.gethostname()}", name=name)
+        child_name = res.get("child_name", "")
+        device_id = res.get("device_id", "")
+        return True, f"Đã ghép đôi thành công với hồ sơ {child_name} (máy #{device_id})."
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 400:
+            return False, "Mã ghép đôi không hợp lệ, đã dùng hoặc đã quá hạn 10 phút."
+        if e.response.status_code == 429:
+            return False, "Thử quá nhiều lần, vui lòng đợi ít phút."
+        return False, f"Lỗi từ máy chủ (HTTP {e.response.status_code})."
+    except httpx.RequestError:
+        return False, f"Không kết nối được tới máy chủ {clean_url}. Hãy kiểm tra Server đã bật chưa."
+    finally:
+        store.close()
+
+
+def _has_gui_display() -> bool:
+    if sys.platform == "win32" or sys.platform == "darwin":
+        return True
+    return bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+
+
+def prompt_enroll_cli(data_dir: Path, default_server: str) -> bool:
+    print("=== Người Bạn Đồng Hành — Ghép đôi lần đầu ===")
+    print("Phần mềm CHỈ ghi nhận:")
+    print("  • Tên ứng dụng em mở và tổng số phút sử dụng.")
+    print("  • Tên miền cấp hai (ví dụ youtube.com).")
+    print("KHÔNG chụp màn hình, KHÔNG đọc tin nhắn, KHÔNG lưu URL đầy đủ.\n")
+    server = input(f"Địa chỉ Server [{default_server}]: ").strip() or default_server
+    dev_name = input(f"Tên máy này [{socket.gethostname()}]: ").strip() or socket.gethostname()
+    code = input("Mã ghép đôi 8 ký tự: ").strip()
+    agree_raw = input("Em đồng ý ghép đôi máy này? (y/N): ").strip().lower()
+    ok, msg = enroll_device(data_dir, server, code, dev_name, agreed=(agree_raw in ("y", "yes", "co", "có")))
+    print(msg)
+    return ok
+
+
+def prompt_enroll_gui(data_dir: Path, default_server: str) -> bool:
+    import tkinter as tk
+
+    result = {"ok": False}
+    root = tk.Tk()
+    root.title("Người Bạn Đồng Hành — Ghép đôi lần đầu")
+    root.geometry("490x430")
+    root.resizable(False, False)
+
+    tk.Label(root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(12, 2))
+    tk.Label(root, text="Ghép đôi máy của em (chỉ thực hiện 1 lần)", fg="#0f766e", font=("Segoe UI", 10, "bold")).pack(pady=(0, 8))
+
+    tk.Label(
+        root,
+        text=(
+            "Phần mềm minh bạch — CHỈ ghi nhận:\n"
+            "• Tên ứng dụng em mở và tổng số phút sử dụng.\n"
+            "• Tên miền cấp hai (ví dụ youtube.com).\n"
+            "KHÔNG chụp màn hình, KHÔNG đọc tin nhắn, KHÔNG lưu URL đầy đủ."
+        ),
+        justify="left",
+        bg="#eef3f1",
+        padx=10,
+        pady=8,
+    ).pack(fill="x", padx=18, pady=(0, 10))
+
+    form = tk.Frame(root)
+    form.pack(fill="x", padx=18)
+
+    server_var = tk.StringVar(value=default_server)
+    name_var = tk.StringVar(value=socket.gethostname() or "Máy của bé")
+    code_var = tk.StringVar()
+    agree_var = tk.BooleanVar(value=False)
+    msg_var = tk.StringVar(value="")
+
+    tk.Label(form, text="Địa chỉ Server:", anchor="w").grid(row=0, column=0, sticky="w", pady=4)
+    tk.Entry(form, textvariable=server_var, width=36).grid(row=0, column=1, sticky="we", pady=4, padx=(8, 0))
+
+    tk.Label(form, text="Tên máy:", anchor="w").grid(row=1, column=0, sticky="w", pady=4)
+    tk.Entry(form, textvariable=name_var, width=36).grid(row=1, column=1, sticky="we", pady=4, padx=(8, 0))
+
+    tk.Label(form, text="Mã ghép đôi 8 ký tự:", anchor="w").grid(row=2, column=0, sticky="w", pady=4)
+    code_entry = tk.Entry(form, textvariable=code_var, width=20, font=("Consolas", 11, "bold"))
+    code_entry.grid(row=2, column=1, sticky="w", pady=4, padx=(8, 0))
+    code_entry.focus_set()
+
+    form.columnconfigure(1, weight=1)
+
+    tk.Checkbutton(
+        root,
+        text="Em đã đọc rõ phần mềm ghi nhận gì và đồng ý ghép đôi máy này",
+        variable=agree_var,
+        wraplength=440,
+        justify="left",
+    ).pack(anchor="w", padx=18, pady=(10, 4))
+
+    msg_label = tk.Label(root, textvariable=msg_var, fg="#b91c1c", wraplength=440, justify="left")
+    msg_label.pack(pady=4, padx=18)
+
+    btn_frame = tk.Frame(root)
+    btn_frame.pack(pady=10)
+
+    def on_submit():
+        msg_label.config(fg="#0f766e")
+        msg_var.set("Đang kết nối tới máy chủ...")
+        root.update_idletasks()
+        ok, msg = enroll_device(data_dir, server_var.get(), code_var.get(), name_var.get(), agree_var.get())
+        if ok:
+            result["ok"] = True
+            root.destroy()
+        else:
+            msg_label.config(fg="#b91c1c")
+            msg_var.set(msg)
+
+    tk.Button(btn_frame, text="Ghép đôi & Bắt đầu", command=on_submit, bg="#0f766e", fg="white", padx=14, pady=4).pack(side="left", padx=6)
+    tk.Button(btn_frame, text="Hủy", command=root.destroy, padx=14, pady=4).pack(side="left", padx=6)
+    root.bind("<Return>", lambda _e: on_submit())
+    root.mainloop()
+    return result["ok"]
+
+
+def main():
+    p = argparse.ArgumentParser(description="Trình khởi chạy tự động 1 lệnh — Người Bạn Đồng Hành")
+    p.add_argument("--server", default="", help="Địa chỉ Server (tự nhớ sau lần ghép đôi đầu)")
+    p.add_argument("--data-dir", default="", help="Thư mục lưu agent.db (mặc định ./agent_data)")
+    p.add_argument("--enroll", default="", help="Ghép đôi trực tiếp bằng mã 8 ký tự trên CLI")
+    p.add_argument("--agree", action="store_true", help="Xác nhận đồng ý khi dùng --enroll trên CLI")
+    p.add_argument("--dns-port", type=int, default=None, help="Cổng DNS cục bộ (tự chọn nếu bỏ trống)")
+    p.add_argument("--ipc-port", type=int, default=LOCAL_IPC_PORT)
+    p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS Windows về 127.0.0.1")
+    p.add_argument("--no-gui", action="store_true", help="Chỉ chạy console, không mở cửa sổ Tkinter")
+    p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
+    args = p.parse_args()
+
+    data_dir = resolve_data_dir(args.data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    enrolled, saved_server = is_enrolled(data_dir)
+    server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
+    use_gui = (not args.no_gui) and _has_gui_display()
+
+    if args.enroll:
+        agreed = args.agree
+        if not agreed and sys.stdin.isatty():
+            ans = input("Em đã đọc giải thích minh bạch và đồng ý ghép đôi? (y/N): ").strip().lower()
+            agreed = ans in ("y", "yes", "co", "có")
+        ok, msg = enroll_device(data_dir, server_url, args.enroll, socket.gethostname(), agreed)
+        print(msg, file=(sys.stdout if ok else sys.stderr))
+        if not ok:
+            sys.exit(1)
+        enrolled, saved_server = is_enrolled(data_dir)
+        server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
+
+    if not enrolled:
+        ok = prompt_enroll_gui(data_dir, server_url) if use_gui else prompt_enroll_cli(data_dir, server_url)
+        if not ok:
+            return
+        enrolled, saved_server = is_enrolled(data_dir)
+        server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
+
+    already_running = is_ipc_running(args.ipc_port, data_dir)
+    if already_running or args.tray_only:
+        if not use_gui:
+            print("[OGK] Dịch vụ Agent đang chạy sẵn trên cổng IPC.")
+            return
+        TrayApp(ipc_port=args.ipc_port, data_dir=data_dir).run()
+        return
+
+    dns_port = pick_dns_port(args.dns_port)
+    runner = AgentRunner(
+        server_url=server_url,
+        data_dir=data_dir,
+        dns_port=dns_port,
+        ipc_port=args.ipc_port,
+        manage_dns=args.manage_dns,
+    )
+    if not use_gui:
+        print(f"[OGK] Agent đang chạy (server={server_url}, dns_port={dns_port}, data_dir={data_dir})")
+        try:
+            runner.run_forever()
+        except KeyboardInterrupt:
+            runner.stop()
+        return
+
+    t = threading.Thread(target=runner.run_forever, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2.0
+    while runner._ipc_srv is None and time.monotonic() < deadline and t.is_alive():
+        time.sleep(0.05)
+
+    print(f"[OGK] Đã bật Agent (dns_port={runner.dns.bound_port}, ipc_port={runner.bound_ipc_port}, data_dir={data_dir})")
+    try:
+        TrayApp(ipc_port=runner.bound_ipc_port, data_dir=data_dir).run()
+    finally:
+        runner.stop()
+
+
+if __name__ == "__main__":
+    main()

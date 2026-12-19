@@ -313,6 +313,8 @@ def child_live(cid: int, p=Depends(parent_of), db=Depends(get_db)):
         "pending": len(pending_reqs),
         "latest_request": latest_req,
         "online": any(is_device_online(d) for d in devs),
+        "device_count": len(devs),
+        "latest_device": devs[-1].name if devs else "",
         "anomalies": len(anoms),
         "latest_anomaly": latest_anom,
     }

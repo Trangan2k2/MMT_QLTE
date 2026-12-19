@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import httpx
 
 from .app_controller import AppController
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
@@ -17,6 +18,10 @@ from .local_store import LocalStore
 from .net_client import AgentNetClient
 from .screen_time import ScreenTimeTracker
 from .win_dns import WindowsDNSManager
+
+
+class _ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
 
 
 class AgentRunner:
@@ -216,7 +221,7 @@ class AgentRunner:
                     self.send_response(404)
                     self.end_headers()
 
-        self._ipc_srv = ThreadingHTTPServer(("127.0.0.1", self.ipc_port), Handler)
+        self._ipc_srv = _ReusableHTTPServer(("127.0.0.1", self.ipc_port), Handler)
         threading.Thread(target=self._ipc_srv.serve_forever, daemon=True).start()
 
     def _apply_command(self, cmd: dict):
@@ -407,7 +412,21 @@ def main():
     if args.enroll:
         store = LocalStore(DEFAULT_DATA_DIR / "agent.db")
         net = AgentNetClient(args.server, store)
-        res = net.enroll(args.enroll, fingerprint=f"win-{sys.platform}")
+        try:
+            res = net.enroll(args.enroll, fingerprint=f"win-{sys.platform}")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 400:
+                print("[OGK] Ghép đôi thất bại: Mã ghép đôi không hợp lệ, đã được sử dụng hoặc đã quá hạn 10 phút.", file=sys.stderr)
+            elif e.response.status_code == 429:
+                print("[OGK] Ghép đôi thất bại: Thử quá nhiều lần, vui lòng đợi ít phút rồi thử lại.", file=sys.stderr)
+            else:
+                print(f"[OGK] Ghép đôi thất bại (HTTP {e.response.status_code}).", file=sys.stderr)
+            store.close()
+            sys.exit(1)
+        except httpx.RequestError:
+            print(f"[OGK] Không kết nối được tới máy chủ {args.server}. Hãy kiểm tra Server đã bật chưa.", file=sys.stderr)
+            store.close()
+            sys.exit(1)
         print("Ghép đôi thành công:", res["child_name"], "device_id=", res["device_id"])
         store.close()
         return
@@ -416,6 +435,15 @@ def main():
         r = AgentRunner(server_url=args.server, dns_port=args.dns_port, manage_dns=args.manage_dns)
         try:
             r.run_forever()
+        except OSError:
+            print(
+                "[OGK] Dịch vụ Agent đã đang chạy trên cổng IPC. "
+                "Hãy dùng 'python -m agent.start' hoặc 'python -m agent.tray_ui' để mở giao diện, "
+                "hoặc tắt tiến trình cũ trước.",
+                file=sys.stderr,
+            )
+            r.store.close()
+            return
         except KeyboardInterrupt:
             r.stop()
         return

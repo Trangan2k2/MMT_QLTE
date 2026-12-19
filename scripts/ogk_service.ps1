@@ -70,6 +70,16 @@ function Install-OgkService {
         Write-Warning "[OGK-SVC] Không thể cấu hình 'sc.exe failureflag' cho $ServiceName (mã thoát $LASTEXITCODE)."
     }
 
+    # Đăng ký tự mở giao diện minh bạch Tray UI khi người dùng đăng nhập Windows
+    $runKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+    $trayCmd = "`"$PythonExe`" -m agent.start --tray-only --data-dir `"$env:ProgramData\OpenGuardKids`""
+    try {
+        Set-ItemProperty -Path $runKey -Name "OpenGuardKidsTray" -Value $trayCmd -ErrorAction Stop
+        Write-Host "[OGK-SVC] Đã đăng ký tự khởi động Tray UI (OpenGuardKidsTray)."
+    } catch {
+        Write-Warning "[OGK-SVC] Không thể đăng ký tự khởi động Tray UI: $_"
+    }
+
     Write-Host "[OGK-SVC] Đã cài đặt service $ServiceName (auto-start + rollback DNS khi crash)."
 }
 
@@ -113,6 +123,13 @@ function Uninstall-OgkService {
     } else {
         Write-Host "[OGK-SVC] Service $ServiceName chưa được cài đặt."
     }
+    # Gỡ đăng ký tự khởi động Tray UI
+    try {
+        Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "OpenGuardKidsTray" -ErrorAction SilentlyContinue
+    } catch {
+        Write-Warning "[OGK-SVC] Không thể gỡ mục tự khởi động Tray UI: $_"
+    }
+
     Invoke-DnsScript -DnsAction 'restore'
 }
 

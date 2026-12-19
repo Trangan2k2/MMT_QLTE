@@ -1,0 +1,113 @@
+"""Kiểm thử trình khởi chạy tự động 1 lệnh (agent/start.py) & thông báo ghép đôi live."""
+import re
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+from agent.local_store import LocalStore
+from agent.net_client import AgentNetClient
+from agent.service import AgentRunner
+from agent.start import (
+    enroll_device,
+    is_enrolled,
+    is_ipc_running,
+    pick_dns_port,
+    resolve_data_dir,
+)
+
+
+def _setup_child_and_code(client: TestClient, email: str, child_name: str = "Bé Lan"):
+    client.post("/register", data={"email": email, "password": "matkhau-dai-123"}, follow_redirects=False)
+    t = re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/dashboard").text).group(1)
+    r = client.post("/children", data={"csrf": t, "name": child_name, "age": 10}, follow_redirects=True)
+    cid = int(re.search(r"/children/(\d+)", str(r.url)).group(1))
+    t = re.search(r'name="csrf" value="([0-9a-f]+)"', r.text).group(1)
+    enroll_html = client.post(f"/children/{cid}/enroll", data={"csrf": t}, follow_redirects=True).text
+    code = re.search(r'class="code">([A-Z0-9]{8})', enroll_html).group(1)
+    return cid, code
+
+
+def test_resolve_data_dir_priority(monkeypatch, tmp_path):
+    monkeypatch.delenv("OGK_AGENT_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert resolve_data_dir() == tmp_path / "agent_data"
+
+    env_dir = tmp_path / "from_env"
+    monkeypatch.setenv("OGK_AGENT_DIR", str(env_dir))
+    assert resolve_data_dir() == env_dir
+
+    explicit = tmp_path / "explicit"
+    assert resolve_data_dir(str(explicit)) == explicit
+
+
+def test_pick_dns_port_avoids_5353():
+    assert pick_dns_port(16000) == 16000
+    with patch("agent.start._is_admin", return_value=False):
+        chosen = pick_dns_port(None)
+    assert chosen != 5353
+    assert chosen in (15353, 15354, 15355, 0)
+
+
+def test_enroll_device_validation_and_persistence(tmp_path):
+    c = TestClient(app)
+    _cid, code = _setup_child_and_code(c, "launcher1@b.vn", "Bé Dũng")
+
+    def factory(url, store):
+        net = AgentNetClient(url, store)
+        net.client = c
+        return net
+
+    data_dir = tmp_path / "agent_data"
+    assert is_enrolled(data_dir) == (False, "")
+
+    # Phải tick đồng ý (NT1)
+    ok, msg = enroll_device(data_dir, "http://testserver", code, "Laptop-Dung", agreed=False, client_factory=factory)
+    assert not ok and "đồng ý" in msg
+
+    # Địa chỉ server không hợp lệ
+    ok, msg = enroll_device(data_dir, "testserver", code, "Laptop-Dung", agreed=True, client_factory=factory)
+    assert not ok and "http://" in msg
+
+    # Mã sai -> trả thông báo lỗi tiếng Việt, không crash
+    ok, msg = enroll_device(data_dir, "http://testserver", "BADCODE1", "Laptop-Dung", agreed=True, client_factory=factory)
+    assert not ok and "không hợp lệ" in msg
+
+    # Mã đúng -> lưu access_token, server_url, child_name
+    ok, msg = enroll_device(data_dir, "http://testserver/", code, "Laptop-Dung", agreed=True, client_factory=factory)
+    assert ok and "Bé Dũng" in msg
+
+    enrolled, saved_server = is_enrolled(data_dir)
+    assert enrolled is True and saved_server == "http://testserver"
+    store = LocalStore(data_dir / "agent.db")
+    try:
+        assert store.get_kv("child_name") == "Bé Dũng"
+    finally:
+        store.close()
+
+
+def test_is_ipc_running_detects_active_agent(tmp_path):
+    runner = AgentRunner(data_dir=tmp_path, dns_port=0, ipc_port=0)
+    runner._start_ipc()
+    port = runner.bound_ipc_port
+    try:
+        assert is_ipc_running(port, tmp_path) is True
+    finally:
+        runner.stop()
+    assert is_ipc_running(port, tmp_path) is False
+
+
+def test_live_endpoint_reports_new_device_count():
+    c = TestClient(app)
+    cid, code = _setup_child_and_code(c, "launcher2@b.vn", "Bé Hoa")
+
+    live0 = c.get(f"/children/{cid}/live").json()
+    assert live0["device_count"] == 0 and live0["latest_device"] == ""
+
+    r = c.post("/api/device/enroll", json={"code": code, "fingerprint": "fp-hoa", "name": "PC-Cua-Hoa"})
+    assert r.status_code == 200
+
+    live1 = c.get(f"/children/{cid}/live").json()
+    assert live1["device_count"] == 1 and live1["latest_device"] == "PC-Cua-Hoa"
+    assert "seenDevs" in c.get(f"/children/{cid}?tab=profile").text
