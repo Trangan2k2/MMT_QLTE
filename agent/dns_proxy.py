@@ -115,6 +115,16 @@ def build_nxdomain(query: bytes, q_end: int) -> bytes:
     return header + query[12:q_end]
 
 
+def build_empty_noerror(query: bytes, q_end: int) -> bytes:
+    """Trả NOERROR với 0 bản ghi (dùng chặn AAAA/HTTPS của SafeSearch để ép trình duyệt dùng bản ghi A an toàn)."""
+    txid = query[:2]
+    req_flags = struct.unpack("!H", query[2:4])[0]
+    rd = req_flags & 0x0100
+    resp_flags = 0x8000 | rd | 0x0080       # QR=1, RA=1, RCODE=0 (NOERROR), ANCOUNT=0
+    header = txid + struct.pack("!HHHHH", resp_flags, 1, 0, 0, 0)
+    return header + query[12:q_end]
+
+
 def build_a_response(query: bytes, q_end: int, ip_str: str, ttl: int = 60) -> bytes:
     txid = query[:2]
     req_flags = struct.unpack("!H", query[2:4])[0]
@@ -146,8 +156,10 @@ class DNSProxyServer:
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
         self._sock: socket.socket | None = None
+        self._sock6: socket.socket | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._thread6: threading.Thread | None = None
 
     @property
     def bound_port(self) -> int:
@@ -168,11 +180,14 @@ class DNSProxyServer:
                 self.on_event("blocked_domain", sld, detail)
             return build_nxdomain(packet, q_end)
 
-        if action == "safesearch" and qtype == 1:  # A record
-            ip_str = SAFESEARCH_FALLBACK_IPS.get(detail, "216.239.38.120")
-            if self.on_event:
-                self.on_event("domain_query", sld, "safesearch")
-            return build_a_response(packet, q_end, ip_str, ttl=120)
+        if action == "safesearch":
+            if qtype == 1:  # A record -> trả IPv4 SafeSearch
+                ip_str = SAFESEARCH_FALLBACK_IPS.get(detail, "216.239.38.120")
+                if self.on_event:
+                    self.on_event("domain_query", sld, "safesearch")
+                return build_a_response(packet, q_end, ip_str, ttl=120)
+            # Chặn bản ghi AAAA (28) / HTTPS (65) của SafeSearch để trình duyệt không đi vòng qua IPv6/QUIC
+            return build_empty_noerror(packet, q_end)
 
         if self.on_event and qtype in (1, 28):
             self.on_event("domain_query", sld, detail)
@@ -193,37 +208,60 @@ class DNSProxyServer:
         self._sock.bind((self.listen_host, self.listen_port))
         self._sock.settimeout(0.5)
         self._stop.clear()
-        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread = threading.Thread(target=self._serve_sock, args=(self._sock,), daemon=True)
         self._thread.start()
 
+        # Lắng nghe thêm IPv6 loopback ::1 trên cùng cổng để chặn truy vấn DNS qua IPv6 trên Windows
+        if self.listen_host == "127.0.0.1" and self.bound_port > 0:
+            try:
+                s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                s6.bind(("::1", self.bound_port))
+                s6.settimeout(0.5)
+                self._sock6 = s6
+                self._thread6 = threading.Thread(target=self._serve_sock, args=(s6,), daemon=True)
+                self._thread6.start()
+            except OSError:
+                self._sock6 = None
+
     def _serve(self):
-        assert self._sock is not None
+        if self._sock is not None:
+            self._serve_sock(self._sock)
+
+    def _serve_sock(self, sock: socket.socket):
         while not self._stop.is_set():
             try:
-                data, addr = self._sock.recvfrom(4096)
+                data, addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError:
                 break
-            threading.Thread(target=self._reply, args=(data, addr), daemon=True).start()
+            threading.Thread(target=self._reply_sock, args=(sock, data, addr), daemon=True).start()
 
     def _reply(self, data: bytes, addr):
+        if self._sock is not None:
+            self._reply_sock(self._sock, data, addr)
+
+    def _reply_sock(self, sock: socket.socket, data: bytes, addr):
         resp = self.handle_packet(data)
-        if self._sock and resp:
+        if resp:
             try:
-                self._sock.sendto(resp, addr)
+                sock.sendto(resp, addr)
             except OSError:
                 pass
 
     def stop(self):
         self._stop.set()
-        if self._sock:
-            try:
-                self._sock.close()
-            except OSError:
-                pass
-        if self._thread:
-            self._thread.join(timeout=2.0)
+        for s in (self._sock, self._sock6):
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        for t in (self._thread, self._thread6):
+            if t:
+                t.join(timeout=2.0)
+        self._sock6 = None
+        self._thread6 = None
 
 
 def make_event_id() -> str:

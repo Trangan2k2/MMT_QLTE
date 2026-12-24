@@ -58,7 +58,12 @@ class AgentRunner:
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
-        self.net = AgentNetClient(server_url, self.store)
+        eff_server = server_url
+        if server_url == DEFAULT_SERVER_URL:
+            saved_srv = self.store.get_kv("server_url")
+            if saved_srv:
+                eff_server = saved_srv
+        self.net = AgentNetClient(eff_server, self.store)
 
         dstate = self.store.load_daily_state(dt.date.today().isoformat())
         self.tracker = ScreenTimeTracker(initial_used_sec=dstate["used_sec"])
@@ -180,14 +185,20 @@ class AgentRunner:
                     self.end_headers()
                     return
                 if self.path == "/status":
+                    used_sec = int(runner.tracker.used_today_sec)
+                    dns_p = runner.dns.bound_port
+                    dns_sys = bool(dns_p == 53 and (runner.manage_dns or sys.platform != "win32"))
                     body = json.dumps({
-                        "used_min": int(runner.tracker.used_today_sec // 60),
+                        "used_sec": used_sec,
+                        "used_min": used_sec // 60,
                         "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
                         "group_used_min": runner.apps.group_used_min(),
                         "locked": runner.locked,
                         "lock_reason": "quota" if runner._locked_by_quota else ("parent" if runner.locked else ""),
                         "policy_version": runner.policy.get("version", 0),
                         "queued": len(runner.store.peek_events(200)),
+                        "dns_port": dns_p,
+                        "dns_system_active": dns_sys,
                         "alerts": runner.get_recent_alerts(10),
                     }).encode()
                     self.send_response(200)
@@ -232,7 +243,7 @@ class AgentRunner:
                 ln = int(self.headers.get("Content-Length", "0"))
                 data = json.loads(self.rfile.read(ln) or b"{}")
                 if self.path == "/request":
-                    res = runner.net.send_request(
+                    res, err = runner.net.send_request_with_error(
                         data.get("kind", "more_time"),
                         data.get("reason", ""),
                         subject=data.get("subject", ""),
@@ -241,7 +252,10 @@ class AgentRunner:
                     self.send_response(200 if res else 502)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(json.dumps({"ok": bool(res), **(res or {})}).encode())
+                    payload = {"ok": bool(res), **(res or {})}
+                    if err:
+                        payload["error"] = err
+                    self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -347,7 +361,7 @@ class AgentRunner:
                 self.dns_manager.enable()
             threading.Thread(target=self._ws_thread, daemon=True).start()
 
-            last_hb = 0.0
+            last_hb = time.monotonic() - 60.0  # Gửi heartbeat ngay vòng lặp đầu tiên
             last_persist = time.monotonic()
             while not self.stop_event.is_set():
                 evs = self.tracker.tick(self.locked, self.policy.get("daily_limit_min", 0), self.extra_min)
@@ -394,7 +408,7 @@ class AgentRunner:
                     last_persist = now_m
                     self._persist_daily_state()
 
-                if now_m - last_hb >= 60.0:
+                if now_m - last_hb >= 20.0:
                     last_hb = now_m
                     self.apps.flush_running_apps(self._on_app_stop, min_chunk_sec=60)
                     acks_snapshot = list(self.pending_acks)

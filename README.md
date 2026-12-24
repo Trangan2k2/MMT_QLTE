@@ -288,6 +288,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 
 ## 11. Tài liệu kỹ thuật trong `docs/`
 
-- `docs/ARCHITECTURE.md`: Kiến trúc chi tiết, luồng dữ liệu, cơ chế đồng bộ đa luồng và sổ theo dõi nợ kỹ thuật.
+- `docs/ARCHITECTURE.md`: Kiến trúc tổng thể Server–Agent, luồng dữ liệu và sổ theo dõi nợ kỹ thuật.
+- `docs/AGENT_ARCHITECTURE.md`: Kiến trúc chuyên sâu riêng cho Endpoint Agent trên máy của trẻ (đa luồng, IPC, DNS nhị phân IPv4/IPv6, đếm giờ, lưu trữ `agent.db` và tích hợp Windows).
 - `docs/THREATMODEL.md`: Phân tích mối đe dọa STRIDE & checklist OWASP ASVS.
 - `docs/PRIVACY.md`: Chính sách tối thiểu hóa dữ liệu (lưu tối đa 90 ngày) & bản giải thích dành cho trẻ em.

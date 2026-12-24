@@ -50,6 +50,39 @@ function Clear-LocalDnsCache {
     }
 }
 
+function Set-BrowserDohPolicy {
+    param([bool]$DisableDoh)
+    $policyPaths = @(
+        "HKLM:\SOFTWARE\Policies\Google\Chrome",
+        "HKLM:\SOFTWARE\Policies\Microsoft\Edge",
+        "HKLM:\SOFTWARE\Policies\BraveSoftware\Brave"
+    )
+    foreach ($p in $policyPaths) {
+        try {
+            if ($DisableDoh) {
+                if (-not (Test-Path -LiteralPath $p)) {
+                    New-Item -Path $p -Force | Out-Null
+                }
+                $existing = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue
+                if ($null -eq $existing -or $null -eq $existing.PSObject.Properties['DnsOverHttpsMode']) {
+                    Set-ItemProperty -LiteralPath $p -Name "DnsOverHttpsMode" -Value "off"
+                    Set-ItemProperty -LiteralPath $p -Name "OgkManagedDoh" -Value 1
+                }
+            } else {
+                if (Test-Path -LiteralPath $p) {
+                    $existing = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue
+                    if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['OgkManagedDoh']) {
+                        Remove-ItemProperty -LiteralPath $p -Name "DnsOverHttpsMode" -ErrorAction SilentlyContinue
+                        Remove-ItemProperty -LiteralPath $p -Name "OgkManagedDoh" -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        } catch {
+            # Bỏ qua nếu không thể cập nhật khóa Policy trình duyệt
+        }
+    }
+}
+
 function Enable-OgkDns {
     Assert-Administrator
     $adapters = Get-UpAdapters
@@ -102,8 +135,14 @@ function Enable-OgkDns {
 
     foreach ($adapter in $adapters) {
         Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($DnsAddress)
-        Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress"
+        try {
+            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @("::1") -ErrorAction SilentlyContinue
+        } catch {
+            # Bỏ qua nếu adapter không bật IPv6
+        }
+        Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress (IPv6 -> ::1)"
     }
+    Set-BrowserDohPolicy -DisableDoh $true
     Clear-LocalDnsCache
 }
 
@@ -130,6 +169,15 @@ function Restore-OgkDns {
             $savedAddresses = @($entry.ServerAddresses | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
             if ($entry.IsStatic -and $savedAddresses.Count -gt 0) {
                 Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ServerAddresses $savedAddresses
+                try {
+                    $v6Info = Get-DnsClientServerAddress -InterfaceIndex $target.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
+                    if ($null -ne $v6Info -and $v6Info.ServerAddresses -contains "::1") {
+                        Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+                        Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ServerAddresses $savedAddresses
+                    }
+                } catch {
+                    # Bỏ qua lỗi IPv6
+                }
                 Write-Host "[OGK-DNS] Đã khôi phục DNS tĩnh cho '$($target.Name)': $($savedAddresses -join ', ')"
             } else {
                 Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ResetServerAddresses
@@ -162,6 +210,7 @@ function Restore-OgkDns {
         }
     }
 
+    Set-BrowserDohPolicy -DisableDoh $false
     Clear-LocalDnsCache
 }
 

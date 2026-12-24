@@ -1,13 +1,45 @@
 """Giao diện khay hệ thống & màn hình minh bạch cho trẻ (NT1, NT3, NT4, NT5)."""
 import argparse
+import ntpath
 import os
 from pathlib import Path
+import re
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
+from urllib.parse import urlparse
 import httpx
 
 from .config import DEFAULT_DATA_DIR, LOCAL_IPC_PORT
 from .local_store import LocalStore
+
+_SUBJ_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def normalize_domain_input(raw: str) -> str:
+    """Bóc tách hostname sạch từ chuỗi người dùng nhập (hỗ trợ cả URL đầy đủ như https://tiktok.com/abc)."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if "://" in s:
+        host = urlparse(s).hostname or ""
+    else:
+        host = s.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0]
+    host = host.strip().strip(".").lower()
+    if not host or "." not in host or not _SUBJ_RE.match(host):
+        return ""
+    return host
+
+
+def normalize_exe_input(raw: str) -> str:
+    """Bóc tách tên file thực thi sạch từ tên hoặc đường dẫn (ví dụ C:\\Games\\valorant.exe -> valorant.exe)."""
+    s = (raw or "").strip().strip('"').strip("'")
+    if not s:
+        return ""
+    base = ntpath.basename(s.replace("/", "\\"))
+    base = os.path.basename(base).strip()
+    if not base or len(base) > 60 or not _SUBJ_RE.match(base):
+        return ""
+    return base
 
 
 def resolve_ipc_token(ipc_token: str = "", data_dir: str | Path = DEFAULT_DATA_DIR) -> str:
@@ -210,20 +242,27 @@ class TrayApp:
     def _ipc_get(self, path: str) -> httpx.Response:
         if not self.headers.get("X-IPC-Token"):
             self._refresh_headers()
-        r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=2.0)
-        if r.status_code == 403 and not self._explicit_token:
-            self._refresh_headers()
-            r = httpx.get(f"{self.base}{path}", headers=self.headers, timeout=2.0)
+        with httpx.Client(trust_env=False, timeout=2.0) as cli:
+            r = cli.get(f"{self.base}{path}", headers=self.headers)
+            if r.status_code == 403 and not self._explicit_token:
+                self._refresh_headers()
+                r = cli.get(f"{self.base}{path}", headers=self.headers)
         return r
 
     def _ipc_post(self, path: str, payload: dict) -> httpx.Response:
         if not self.headers.get("X-IPC-Token"):
             self._refresh_headers()
-        r = httpx.post(f"{self.base}{path}", headers=self.headers, json=payload, timeout=3.0)
-        if r.status_code == 403 and not self._explicit_token:
-            self._refresh_headers()
-            r = httpx.post(f"{self.base}{path}", headers=self.headers, json=payload, timeout=3.0)
-        r.raise_for_status()
+        with httpx.Client(trust_env=False, timeout=5.0) as cli:
+            r = cli.post(f"{self.base}{path}", headers=self.headers, json=payload)
+            if r.status_code == 403 and not self._explicit_token:
+                self._refresh_headers()
+                r = cli.post(f"{self.base}{path}", headers=self.headers, json=payload)
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("error")
+            except Exception:
+                err = ""
+            raise RuntimeError(err or f"Không gửi được yêu cầu (mã HTTP {r.status_code}).")
         return r
 
     def _handle_alerts(self, alerts: list[dict]):
@@ -303,13 +342,23 @@ class TrayApp:
             r = self._ipc_get("/status")
             if r.status_code == 200:
                 d = r.json()
-                used = d.get("used_min", 0)
+                used_sec = int(d.get("used_sec", int(d.get("used_min", 0)) * 60))
+                used = used_sec // 60
+                sec_rem = used_sec % 60
                 lim = d.get("daily_limit_min", 0)
                 locked = bool(d.get("locked", False))
                 lock_reason = d.get("lock_reason") or ("parent" if locked else "")
-                self.status_var.set("ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used} / {lim} phút")
+                self.status_var.set(
+                    "ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used}p {sec_rem:02d}s / {lim} phút"
+                )
+                dns_sys = d.get("dns_system_active", False)
+                dns_line = (
+                    "Lọc web trình duyệt: Đang bật (DNS 127.0.0.1:53)"
+                    if dns_sys
+                    else f"Lọc web trình duyệt: Chưa gắn DNS hệ thống (cổng test {d.get('dns_port', '?')} — cần quyền Administrator)"
+                )
                 self.info_var.set(
-                    f"Phiên bản luật: v{d.get('policy_version', 0)} · Hàng đợi sự kiện: {d.get('queued', 0)}"
+                    f"Phiên bản luật: v{d.get('policy_version', 0)} · Hàng đợi sự kiện: {d.get('queued', 0)}\n{dns_line}"
                 )
                 self._handle_alerts(d.get("alerts") or [])
                 if locked:
@@ -347,7 +396,10 @@ class TrayApp:
         if not self._last_blocked:
             return
         kind = "unblock_domain" if self._last_blocked["kind"] == "blocked_domain" else "open_app"
-        subj = self._last_blocked.get("subject", "")
+        raw_subj = self._last_blocked.get("subject", "")
+        subj = normalize_domain_input(raw_subj) if kind == "unblock_domain" else normalize_exe_input(raw_subj)
+        if not subj:
+            return
         reason = simpledialog.askstring("Lý do", f"Vì sao em muốn mở {subj}?")
         if not reason:
             return
@@ -355,7 +407,7 @@ class TrayApp:
             self._ipc_post("/request", {"kind": kind, "subject": subj, "reason": reason})
             messagebox.showinfo("Đã gửi", f"Đã gửi yêu cầu mở {subj} tới phụ huynh.")
         except Exception as e:
-            messagebox.showerror("Lỗi", str(e))
+            messagebox.showerror("Không gửi được", str(e))
 
     def ask_more_time(self):
         self._dialog_open = True
@@ -384,30 +436,38 @@ class TrayApp:
                 self._lock_win.lift()
 
     def ask_open_app(self):
-        exe = simpledialog.askstring("Xin mở ứng dụng", "Nhập tên file ứng dụng (ví dụ: puzzle.exe):")
+        exe_raw = simpledialog.askstring("Xin mở ứng dụng", "Nhập tên file ứng dụng (ví dụ: puzzle.exe):")
+        if not exe_raw:
+            return
+        exe = normalize_exe_input(exe_raw)
         if not exe:
+            messagebox.showwarning("Tên file chưa đúng", "Chỉ nhập tên file thực thi không dấu cách (ví dụ: puzzle.exe).")
             return
         reason = simpledialog.askstring("Lý do", "Vì sao em muốn mở ứng dụng này?")
         if not reason:
             return
         try:
-            self._ipc_post("/request", {"kind": "open_app", "subject": exe.strip(), "reason": reason})
-            messagebox.showinfo("Đã gửi", "Yêu cầu xin mở ứng dụng đã được gửi tới phụ huynh.")
+            self._ipc_post("/request", {"kind": "open_app", "subject": exe, "reason": reason})
+            messagebox.showinfo("Đã gửi", f"Yêu cầu xin mở {exe} đã được gửi tới phụ huynh.")
         except Exception as e:
-            messagebox.showerror("Lỗi", str(e))
+            messagebox.showerror("Không gửi được", str(e))
 
     def ask_unblock(self):
-        dom = simpledialog.askstring("Báo chặn nhầm", "Nhập tên miền bị chặn (ví dụ: school.edu.vn):")
+        dom_raw = simpledialog.askstring("Báo chặn nhầm", "Nhập tên miền hoặc dán địa chỉ trang bị chặn (ví dụ: school.edu.vn):")
+        if not dom_raw:
+            return
+        dom = normalize_domain_input(dom_raw)
         if not dom:
+            messagebox.showwarning("Tên miền chưa đúng", "Vui lòng nhập tên miền hợp lệ (ví dụ: school.edu.vn hoặc tiktok.com).")
             return
         reason = simpledialog.askstring("Lý do", "Vì sao em cần mở trang này?")
         if not reason:
             return
         try:
-            self._ipc_post("/request", {"kind": "unblock_domain", "subject": dom.strip(), "reason": reason})
-            messagebox.showinfo("Đã gửi", "Đã gửi phản hồi tới phụ huynh.")
+            self._ipc_post("/request", {"kind": "unblock_domain", "subject": dom, "reason": reason})
+            messagebox.showinfo("Đã gửi", f"Đã gửi yêu cầu mở trang {dom} tới phụ huynh.")
         except Exception as e:
-            messagebox.showerror("Lỗi", str(e))
+            messagebox.showerror("Không gửi được", str(e))
 
     def run(self):
         self.root.mainloop()

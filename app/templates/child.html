@@ -255,7 +255,7 @@
 </main></div>
 <script>
 (() => {
-  let seenReq = {{ reqs[0].id if reqs and reqs[0].status == "pending" else 0 }};
+  let seenReq = {{ reqs[0].id if reqs else 0 }};
   let seenAnom = {{ (anomalies[0].event_id | tojson) if anomalies else '""' }};
   let seenDevs = {{ devs|length }};
   const activeCode = {{ code | tojson }};
@@ -308,6 +308,9 @@
         const desc = lr.kind === "more_time" ? `xin thêm ${lr.minutes} phút`
           : lr.kind === "unblock_domain" ? `xin mở trang ${escHtml(lr.subject)}` : `xin mở ứng dụng ${escHtml(lr.subject)}`;
         showBanner(`<b>Yêu cầu mới từ {{ c.name }}:</b> ${desc}. <a href="/children/{{ c.id }}?tab=requests">Xem &amp; duyệt ngay</a>`);
+        if (currentTab === "requests") {
+          setTimeout(() => location.reload(), 600);
+        }
       } else if (d.latest_anomaly && d.latest_anomaly.event_id !== seenAnom) {
         seenAnom = d.latest_anomaly.event_id;
         const label = d.latest_anomaly.type === "clock_anomaly" ? "Phát hiện lệch/chỉnh giờ hệ thống" : "Dịch vụ Agent vừa bị dừng";

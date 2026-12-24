@@ -6,6 +6,11 @@ import time
 from typing import Callable
 
 
+def calc_idle_millis_u32(tick_u32: int, last_dw_time_u32: int) -> int:
+    """Tính thời gian nghỉ (ms) theo số học không dấu 32-bit, chống tràn mốc 24.8 & 49.7 ngày."""
+    return (int(tick_u32) - int(last_dw_time_u32)) & 0xFFFFFFFF
+
+
 def windows_idle_seconds() -> float:
     if sys.platform != "win32":
         return 0.0
@@ -16,7 +21,9 @@ def windows_idle_seconds() -> float:
     lii = LASTINPUTINFO()
     lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
     if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-        millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+        get_tick = ctypes.windll.kernel32.GetTickCount
+        get_tick.restype = ctypes.c_uint32
+        millis = calc_idle_millis_u32(get_tick(), lii.dwTime)
         return max(0.0, millis / 1000.0)
     return 0.0
 

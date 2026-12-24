@@ -60,7 +60,10 @@ class AgentNetClient:
         rtok = self.store.get_kv("refresh_token")
         if not rtok:
             return False
-        r = self.client.post("/api/device/refresh", json={"refresh_token": rtok})
+        try:
+            r = self.client.post("/api/device/refresh", json={"refresh_token": rtok})
+        except httpx.RequestError:
+            return False
         if r.status_code != 200:
             return False
         data = r.json()
@@ -88,12 +91,15 @@ class AgentNetClient:
         return pol
 
     def heartbeat(self, policy_version: int, used_today_sec: int, state: str, acks: list[int]) -> dict | None:
-        r = self._req(
-            "POST",
-            "/api/device/heartbeat",
-            json={"policy_version": policy_version, "used_today_sec": used_today_sec, "state": state, "acks": acks},
-        )
-        return r.json() if r.status_code == 200 else None
+        try:
+            r = self._req(
+                "POST",
+                "/api/device/heartbeat",
+                json={"policy_version": policy_version, "used_today_sec": used_today_sec, "state": state, "acks": acks},
+            )
+            return r.json() if r.status_code == 200 else None
+        except httpx.RequestError:
+            return None
 
     def flush_events(self) -> int:
         total = 0
@@ -101,7 +107,10 @@ class AgentNetClient:
             batch = self.store.peek_events(200)
             if not batch:
                 break
-            r = self._req("POST", "/api/device/events", json={"events": batch})
+            try:
+                r = self._req("POST", "/api/device/events", json={"events": batch})
+            except httpx.RequestError:
+                break
             if r.status_code != 200:
                 break
             acked = r.json().get("acked", [])
@@ -111,13 +120,30 @@ class AgentNetClient:
                 break
         return total
 
+    def send_request_with_error(
+        self, kind: str, reason: str, subject: str = "", minutes: int = 0
+    ) -> tuple[dict | None, str]:
+        try:
+            r = self._req(
+                "POST",
+                "/api/device/requests",
+                json={"kind": kind, "subject": subject, "reason": reason, "minutes": minutes},
+            )
+        except httpx.RequestError:
+            return None, f"Không kết nối được tới máy chủ ({self.server_url})."
+        if r.status_code == 200:
+            return r.json(), ""
+        if r.status_code == 401:
+            return None, "Thiết bị chưa xác thực hoặc đã bị phụ huynh thu hồi."
+        if r.status_code == 422:
+            return None, "Tên miền hoặc tên file ứng dụng không hợp lệ (chỉ nhập tên miền như tiktok.com hoặc tên file như game.exe)."
+        if r.status_code == 429:
+            return None, "Em đã gửi quá nhiều yêu cầu (tối đa 10 yêu cầu/giờ), vui lòng thử lại sau."
+        return None, f"Máy chủ từ chối yêu cầu (HTTP {r.status_code})."
+
     def send_request(self, kind: str, reason: str, subject: str = "", minutes: int = 0) -> dict | None:
-        r = self._req(
-            "POST",
-            "/api/device/requests",
-            json={"kind": kind, "subject": subject, "reason": reason, "minutes": minutes},
-        )
-        return r.json() if r.status_code == 200 else None
+        res, _err = self.send_request_with_error(kind, reason, subject=subject, minutes=minutes)
+        return res
 
     def get_my_report(self) -> dict | None:
         try:

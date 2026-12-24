@@ -118,6 +118,7 @@ def stats(db, cid, pol):
     exe = {a["exe"].lower(): a for a in pol["apps"]}
     today = (now() + TZ).date(); first = today - dt.timedelta(days=6)
     day, gtoday, gweek, apps, domains = Counter(), Counter(), Counter(), Counter(), Counter()
+    scr_by_day_dev: dict[tuple[dt.date, int], int] = {}
     blocked_apps, blocked_domains = 0, 0
     since = (now() - dt.timedelta(days=8)).isoformat()
     for e in db.scalars(select(Ev).where(Ev.child_id == cid, Ev.ts >= since)):
@@ -128,17 +129,25 @@ def stats(db, cid, pol):
             day[d] += e.duration_sec; gweek[g] += e.duration_sec
             apps[(a["name"] if a else e.subject, g)] += e.duration_sec
             if d == today: gtoday[g] += e.duration_sec
+        elif e.type == "screen_time":
+            key = (d, e.device_id)
+            scr_by_day_dev[key] = max(scr_by_day_dev.get(key, 0), int(e.duration_sec or 0))
         elif e.type == "domain_query" and e.subject:
             domains[e.subject.lower()] += 1
         elif e.type == "blocked_app":
             blocked_apps += 1
         elif e.type == "blocked_domain":
             blocked_domains += 1
+    scr_day = Counter()
+    for (d_key, _did), sec in scr_by_day_dev.items():
+        scr_day[d_key] += sec
     days = [first + dt.timedelta(days=i) for i in range(7)]
-    mx = max([day[d] for d in days] + [1]); tot = max(sum(gweek.values()), 1)
+    eff_day = {d: max(day[d], scr_day[d]) for d in days}
+    mx = max([eff_day[d] for d in days] + [1]); tot = max(sum(gweek.values()), 1)
+    used_today_sec = max(sum(gtoday.values()), scr_day[today])
     return dict(
-        used_today=sum(gtoday.values()) // 60, group_today={g: v // 60 for g, v in gtoday.items()},
-        week=[dict(label=DAYS[d.weekday()], min=day[d] // 60, pct=max(round(day[d] * 100 / mx), 3),
+        used_today=used_today_sec // 60, group_today={g: v // 60 for g, v in gtoday.items()},
+        week=[dict(label=DAYS[d.weekday()], min=eff_day[d] // 60, pct=max(round(eff_day[d] * 100 / mx), 3),
                    weekend=d.weekday() >= 5) for d in days],
         top=[dict(name=n, group=g, min=v // 60) for (n, g), v in apps.most_common(10)],
         top_domains=[dict(domain=dom, count=cnt) for dom, cnt in domains.most_common(10)],
@@ -593,6 +602,20 @@ def refresh_token(b: RefreshIn, db=Depends(get_db)):
 @app.post("/api/device/heartbeat")
 def heartbeat(b: HeartbeatIn, d=Depends(dev_auth), db=Depends(get_db)):
     d.last_seen = now()
+    if b.used_today_sec > 0:
+        today_iso = (now() + TZ).date().isoformat()
+        eid = f"scr_{d.id}_{today_iso}"
+        dur = min(max(int(b.used_today_sec), 0), 86400)
+        ts_now = now().isoformat()
+        stmt = sqlite_insert(Ev).values(
+            event_id=eid, ts=ts_now, device_id=d.id, child_id=d.child_id,
+            type="screen_time", subject=d.name[:100], duration_sec=dur, policy_id=b.policy_version or None,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["event_id"],
+            set_={"ts": ts_now, "duration_sec": dur, "policy_id": b.policy_version or None},
+        )
+        db.execute(stmt)
     for cid in b.acks:
         c = db.get(Command, cid)
         if c and c.device_id == d.id: c.status = "done"

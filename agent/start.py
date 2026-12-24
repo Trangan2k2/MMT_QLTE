@@ -83,15 +83,25 @@ def pick_dns_port(requested_port: int | None = None) -> int:
     return 0
 
 
-def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
-    """Kiểm tra đã có tiến trình Agent lắng nghe trên cổng IPC cục bộ hay chưa."""
+def check_ipc_state(ipc_port: int, data_dir: Path) -> str:
+    """Trả về 'running' (cùng ipc_token), 'foreign' (cổng đã có tiến trình khác token), hoặc 'down'."""
     tok = resolve_ipc_token(data_dir=data_dir)
     headers = {"X-IPC-Token": tok} if tok else {}
     try:
-        r = httpx.get(f"http://127.0.0.1:{ipc_port}/status", headers=headers, timeout=1.0)
-        return r.status_code in (200, 403)
+        with httpx.Client(trust_env=False, timeout=1.0) as cli:
+            r = cli.get(f"http://127.0.0.1:{ipc_port}/status", headers=headers)
+        if r.status_code == 200:
+            return "running"
+        if r.status_code == 403:
+            return "foreign"
+        return "foreign"
     except httpx.RequestError:
-        return False
+        return "down"
+
+
+def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
+    """Kiểm tra đã có tiến trình Agent cùng thư mục dữ liệu đang lắng nghe trên cổng IPC hay chưa."""
+    return check_ipc_state(ipc_port, data_dir) == "running"
 
 
 def is_enrolled(data_dir: Path) -> tuple[bool, str]:
@@ -258,10 +268,21 @@ def main():
     p.add_argument("--dns-port", type=int, default=None, help="Cổng DNS cục bộ (tự chọn nếu bỏ trống)")
     p.add_argument("--ipc-port", type=int, default=LOCAL_IPC_PORT)
     p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS Windows về 127.0.0.1")
+    p.add_argument("--no-manage-dns", action="store_true", help="Không tự đổi DNS hệ thống Windows kể cả khi chạy quyền Admin")
+    p.add_argument("--elevate", action="store_true", help="Tự mở hộp thoại UAC xin quyền Administrator trên Windows để lọc web cổng 53")
     p.add_argument("--os-lock", action="store_true", help="Khóa luôn phiên Windows (LockWorkStation) khi phụ huynh bấm khóa máy")
     p.add_argument("--no-gui", action="store_true", help="Chỉ chạy console, không mở cửa sổ Tkinter")
     p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
     args = p.parse_args()
+
+    if args.elevate and sys.platform == "win32" and not _is_admin():
+        forwarded = [a for a in sys.argv[1:] if a != "--elevate"]
+        params = " ".join(["-m", "agent.start"] + [f'"{a}"' if " " in a else a for a in forwarded])
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path.cwd()), 1)
+        if rc <= 32:
+            print("[OGK] Không thể nâng quyền Administrator qua UAC.", file=sys.stderr)
+            sys.exit(1)
+        return
 
     data_dir = resolve_data_dir(args.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -288,21 +309,40 @@ def main():
         enrolled, saved_server = is_enrolled(data_dir)
         server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
 
-    already_running = is_ipc_running(args.ipc_port, data_dir)
-    if already_running or args.tray_only:
+    ipc_state = check_ipc_state(args.ipc_port, data_dir)
+    if ipc_state == "running" or args.tray_only:
         if not use_gui:
             print("[OGK] Dịch vụ Agent đang chạy sẵn trên cổng IPC.")
             return
         TrayApp(ipc_port=args.ipc_port, data_dir=data_dir).run()
         return
 
+    eff_ipc_port = args.ipc_port
+    if ipc_state == "foreign":
+        print(
+            f"[OGK] Cổng IPC {args.ipc_port} đang bị giữ bởi tiến trình cũ khác khóa token — "
+            "tự động cấp cổng IPC mới để tránh lỗi 403.",
+            file=sys.stderr,
+        )
+        eff_ipc_port = 0
+
     dns_port = pick_dns_port(args.dns_port)
+    auto_win_dns = (sys.platform == "win32" and _is_admin() and dns_port == 53 and not args.no_manage_dns)
+    eff_manage_dns = bool(args.manage_dns or auto_win_dns)
+
+    if sys.platform == "win32" and not _is_admin():
+        print(
+            "[OGK] LƯU Ý: Đang chạy không có quyền Administrator nên Windows không cho mở cổng DNS 53 "
+            "(chặn web trên trình duyệt chưa bật). Để chặn web, hãy mở PowerShell 'Run as Administrator' "
+            "hoặc chạy: python -m agent.start --elevate"
+        )
+
     runner = AgentRunner(
         server_url=server_url,
         data_dir=data_dir,
         dns_port=dns_port,
-        ipc_port=args.ipc_port,
-        manage_dns=args.manage_dns,
+        ipc_port=eff_ipc_port,
+        manage_dns=eff_manage_dns,
         os_lock=(args.os_lock or os.getenv("OGK_OS_LOCK") == "1"),
     )
     if not use_gui:
