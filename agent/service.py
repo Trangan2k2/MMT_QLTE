@@ -1,8 +1,11 @@
 """Windows Service (LocalSystem) và chế độ --console cho OGK-Agent."""
 import argparse
 import asyncio
+import ctypes
 import datetime as dt
+import inspect
 import json
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -24,6 +27,23 @@ class _ReusableHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def _ws_header_kwarg(connect_fn) -> str:
+    params = inspect.signature(connect_fn).parameters
+    return "additional_headers" if "additional_headers" in params else "extra_headers"
+
+
+def lock_os_screen(platform: str | None = None, lock_fn=None) -> bool:
+    if lock_fn is not None:
+        lock_fn()
+        return True
+    if (platform or sys.platform) == "win32":
+        try:
+            return bool(ctypes.windll.user32.LockWorkStation())
+        except Exception:
+            return False
+    return False
+
+
 class AgentRunner:
     def __init__(
         self,
@@ -33,6 +53,8 @@ class AgentRunner:
         ipc_port: int = LOCAL_IPC_PORT,
         manage_dns: bool = False,
         dns_manager: WindowsDNSManager | None = None,
+        os_lock: bool = False,
+        os_lock_fn=None,
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
@@ -64,6 +86,8 @@ class AgentRunner:
         self._ipc_srv: ThreadingHTTPServer | None = None
         self.manage_dns = manage_dns
         self.dns_manager = dns_manager if dns_manager is not None else WindowsDNSManager()
+        self.os_lock = os_lock
+        self._os_lock_fn = os_lock_fn
 
     @property
     def bound_ipc_port(self) -> int:
@@ -161,6 +185,7 @@ class AgentRunner:
                         "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
                         "group_used_min": runner.apps.group_used_min(),
                         "locked": runner.locked,
+                        "lock_reason": "quota" if runner._locked_by_quota else ("parent" if runner.locked else ""),
                         "policy_version": runner.policy.get("version", 0),
                         "queued": len(runner.store.peek_events(200)),
                         "alerts": runner.get_recent_alerts(10),
@@ -242,15 +267,23 @@ class AgentRunner:
             if ctype == "lock":
                 self.locked = True
                 self._locked_by_quota = False
+                self.record_alert("locked", subject="parent_lock")
+                print("[CMD] Đã khóa máy theo lệnh phụ huynh.")
+                if self.os_lock:
+                    lock_os_screen(lock_fn=self._os_lock_fn)
             elif ctype == "unlock":
                 self.locked = False
                 self._locked_by_quota = False
+                print("[CMD] Đã mở khóa máy theo lệnh phụ huynh.")
             elif ctype == "add_time":
-                self.extra_min += int(cmd.get("minutes", 0))
+                mins = int(cmd.get("minutes", 0))
+                self.extra_min += mins
                 total_sec = (self.policy.get("daily_limit_min", 0) + self.extra_min) * 60
+                print(f"[CMD] Đã cộng thêm {mins} phút.")
                 if self._locked_by_quota and (total_sec <= 0 or self.tracker.used_today_sec < total_sec):
                     self.locked = False
                     self._locked_by_quota = False
+                    print("[CMD] Đã tự mở khóa vì đủ hạn mức mới.")
             elif ctype == "wipe_local":
                 self.store.wipe_local()
                 self.tracker.used_today_sec = 0.0
@@ -263,13 +296,15 @@ class AgentRunner:
 
         async def run_ws():
             ws_url = self.net.server_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws/device"
+            hdr_key = _ws_header_kwarg(websockets.connect)
             while not self.stop_event.is_set():
                 tok = self.store.get_kv("access_token")
                 if not tok:
                     await asyncio.sleep(5)
                     continue
                 try:
-                    async with websockets.connect(ws_url, additional_headers={"Authorization": f"Bearer {tok}"}) as ws:
+                    async with websockets.connect(ws_url, **{hdr_key: {"Authorization": f"Bearer {tok}"}}) as ws:
+                        print(f"[WS] Đã kết nối realtime tới {ws_url}")
                         while not self.stop_event.is_set():
                             try:
                                 raw = await asyncio.wait_for(ws.recv(), timeout=30)
@@ -280,7 +315,8 @@ class AgentRunner:
                             self._apply_command(msg)
                             if "cmd_id" in msg:
                                 await ws.send(json.dumps({"ack": msg["cmd_id"]}))
-                except Exception:
+                except Exception as e:
+                    print(f"[WS] Mất kết nối ({type(e).__name__}: {e}), thử lại sau 3s...")
                     self.net.refresh_access_token()
                     await asyncio.sleep(3)
 
@@ -402,6 +438,7 @@ def main():
     p.add_argument("--server", default=DEFAULT_SERVER_URL)
     p.add_argument("--dns-port", type=int, default=53)
     p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS hệ thống Windows về 127.0.0.1 khi chạy --console")
+    p.add_argument("--os-lock", action="store_true", help="Khóa luôn phiên Windows (LockWorkStation) khi phụ huynh bấm khóa máy")
     p.add_argument("--reset-dns", action="store_true", help="Khôi phục DNS hệ thống Windows về cài đặt gốc/DHCP rồi thoát")
     args = p.parse_args()
 
@@ -432,7 +469,12 @@ def main():
         return
 
     if args.console:
-        r = AgentRunner(server_url=args.server, dns_port=args.dns_port, manage_dns=args.manage_dns)
+        r = AgentRunner(
+            server_url=args.server,
+            dns_port=args.dns_port,
+            manage_dns=args.manage_dns,
+            os_lock=(args.os_lock or os.getenv("OGK_OS_LOCK") == "1"),
+        )
         try:
             r.run_forever()
         except OSError:

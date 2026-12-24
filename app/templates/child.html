@@ -11,6 +11,9 @@
 </aside>
 <main>
 <div id="live-banner" class="card" role="status" aria-live="polite" style="display:none;border-left:4px solid #0f766e;margin-bottom:1rem"></div>
+{% if paired %}<div id="paired-banner" class="card" role="status" style="border-left:4px solid #0f766e;background:#ecfdf5;margin-bottom:1rem">
+ <b>Kết nối thành công!</b> Thiết bị <b>{{ paired }}</b> đã ghép đôi với hồ sơ {{ c.name }}.
+</div>{% endif %}
 
 {% if tab == "overview" %}
 <h1>Tổng quan — {{ c.name }}</h1>
@@ -239,8 +242,10 @@
 <form class="card row" method="post" action="/children/{{ c.id }}/profile"><input type="hidden" name="csrf" value="{{ csrf }}">
  <input name="name" value="{{ c.name }}" required maxlength="40" aria-label="Tên bé"><input type="number" name="age" value="{{ c.age }}" min="3" max="17" aria-label="Tuổi"><button class="btn">Lưu hồ sơ</button></form>
 <div class="card"><h2>Ghép đôi máy của bé</h2>
+ <div id="enroll-code-box">
  {% if code %}<p class="code">{{ code }}</p><p class="mute">Nhập mã này trên máy của bé trong 10 phút. Mã chỉ dùng một lần.</p>
  {% else %}<p class="mute">Tạo mã rồi nhập trên máy của bé. Bé sẽ thấy giải thích rõ phần mềm ghi nhận gì trước khi đồng ý.</p>{% endif %}
+ </div>
  <form method="post" action="/children/{{ c.id }}/enroll"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Tạo mã ghép đôi</button></form></div>
 <div class="card"><h2>Nhật ký thay đổi luật</h2><p class="mute small">{{ c.name }} cũng xem được nhật ký này.</p>
 {% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>
@@ -253,25 +258,50 @@
   let seenReq = {{ reqs[0].id if reqs and reqs[0].status == "pending" else 0 }};
   let seenAnom = {{ (anomalies[0].event_id | tojson) if anomalies else '""' }};
   let seenDevs = {{ devs|length }};
+  const activeCode = {{ code | tojson }};
+  const currentTab = {{ tab | tojson }};
+  let redirecting = false;
+  if (location.search.includes("paired=")) {
+    history.replaceState(null, "", "/children/{{ c.id }}?tab=" + encodeURIComponent(currentTab));
+  }
   const badge = document.getElementById("req-badge");
   const banner = document.getElementById("live-banner");
+  const codeBox = document.getElementById("enroll-code-box");
   const showBanner = (html) => { banner.innerHTML = html; banner.style.display = "block"; };
   const escHtml = (s) => String(s || "").replace(/[&<>"']/g, (ch) => (
     {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
   ));
   async function pollLive() {
+    if (redirecting) return;
     try {
-      const r = await fetch("/children/{{ c.id }}/live", {credentials: "same-origin"});
+      const url = "/children/{{ c.id }}/live" + (activeCode ? "?code=" + encodeURIComponent(activeCode) : "");
+      const r = await fetch(url, {credentials: "same-origin"});
       if (!r.ok) return;
       const d = await r.json();
       if (badge) {
         badge.textContent = d.pending;
         badge.style.display = d.pending > 0 ? "" : "none";
       }
+      if (activeCode && (d.code_used || (typeof d.device_count === "number" && d.device_count > seenDevs))) {
+        redirecting = true;
+        const devLabel = d.latest_device || "Thiết bị mới";
+        const dname = escHtml(devLabel);
+        if (codeBox) {
+          codeBox.innerHTML = `<p style="color:#0f766e;font-weight:600">Kết nối thành công! Đang chuyển về trang Tổng quan...</p>`;
+        }
+        history.replaceState(null, "", "/children/{{ c.id }}?tab=" + encodeURIComponent(currentTab));
+        banner.style.background = "#ecfdf5";
+        showBanner(`<b>Kết nối thành công!</b> ${dname} đã ghép đôi. Đang chuyển về trang Tổng quan...`);
+        setTimeout(() => {
+          location.href = "/children/{{ c.id }}?tab=overview&paired=" + encodeURIComponent(devLabel);
+        }, 1200);
+        return;
+      }
       if (typeof d.device_count === "number" && d.device_count > seenDevs) {
         seenDevs = d.device_count;
         const dname = escHtml(d.latest_device || "Thiết bị mới");
-        showBanner(`<b>Ghép đôi thành công:</b> ${dname} đã kết nối. <a href="/children/{{ c.id }}?tab=remote">Xem thiết bị vừa ghép đôi</a>`);
+        banner.style.background = "#ecfdf5";
+        showBanner(`<b>Kết nối thành công!</b> ${dname} đã ghép đôi. <a href="/children/{{ c.id }}?tab=overview">Về Tổng quan</a> · <a href="/children/{{ c.id }}?tab=remote">Xem thiết bị</a>`);
       } else if (d.latest_request && d.latest_request.id > seenReq) {
         seenReq = d.latest_request.id;
         const lr = d.latest_request;
@@ -285,6 +315,6 @@
       }
     } catch (_) {}
   }
-  setInterval(pollLive, 5000);
+  setInterval(pollLive, activeCode ? 2000 : 5000);
 })();
 </script>{% endblock %}

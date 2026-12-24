@@ -42,12 +42,14 @@ pip install -r requirements.txt -r agent/requirements.txt
 
 ### Bước 2: (Tùy chọn) Tạo dữ liệu mẫu 7 ngày
 
+> Nếu muốn **test sạch từ đầu không dùng dữ liệu giả**, hãy **bỏ qua bước này** và xem thẳng **Mục 3** bên dưới.
+
 ```bash
 python scripts/seed_demo.py
 ```
 
 - **Tài khoản mẫu**: `phuhuynh@demo.vn` / `matkhau-demo-123`
-- Muốn làm sạch tạo lại: tắt server, xóa `ogk.db` rồi chạy lại lệnh trên.
+- Muốn làm sạch tạo lại: tắt server, xóa `ogk.db*` rồi chạy lại lệnh trên.
 
 ### Bước 3: Khởi chạy Server & Dashboard
 
@@ -61,7 +63,58 @@ Mở trình duyệt tại **`http://localhost:8000`** để đăng nhập (hoặ
 
 ---
 
-## 3. Chạy trên máy của bé — Tự động 1 lệnh duy nhất *(Khuyên dùng)*
+## 3. Test sạch từ đầu — Tạo tài khoản & kết nối máy thật (không dùng dữ liệu giả)
+
+Thực hiện lần lượt 4 bước dưới đây để chạy toàn bộ hệ thống với tài khoản thật, hồ sơ bé thật và dữ liệu phát sinh trực tiếp từ máy của bé.
+
+### Bước A: Làm sạch dữ liệu cũ *(chỉ cần nếu trước đó đã chạy `seed_demo.py` hoặc ghép đôi thử)*
+
+Tắt server và agent đang chạy (`Ctrl+C`), sau đó xóa CSDL cục bộ của cả Server lẫn Agent:
+
+- **Linux / macOS:**
+  ```bash
+  rm -rf ogk.db ogk.db-wal ogk.db-shm agent_data
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  Remove-Item -Force -ErrorAction SilentlyContinue ogk.db*
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue agent_data
+  ```
+
+### Bước B: Tạo tài khoản phụ huynh & hồ sơ bé
+
+1. Khởi chạy Server (ở terminal đã kích hoạt `.venv`):
+   ```bash
+   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   ```
+2. Mở trình duyệt tại **`http://localhost:8000`**.
+3. Ở khung **«Tạo tài khoản phụ huynh»**: nhập **Email** của bạn + **Mật khẩu** (**ít nhất 10 ký tự**) → bấm **«Tạo tài khoản»**.
+4. Tại trang **«Gia đình của bạn»**, ở khung **«Thêm bé»**: nhập **Tên bé** và **Tuổi** (từ `3` đến `17`) → bấm **«Thêm bé»**. Hệ thống tự tạo hồ sơ kèm chính sách mặc định ký số **Ed25519** theo độ tuổi.
+
+### Bước C: Lấy mã ghép đôi & kết nối máy của bé
+
+1. Trên Dashboard phụ huynh, chọn tab **«Hồ sơ & Độ tuổi»** → bấm **«Tạo mã ghép đôi»** để nhận mã **8 ký tự** (dùng 1 lần, có hiệu lực **10 phút**).
+2. Trên máy của bé (mở terminal đã kích hoạt `.venv`), chạy đúng 1 lệnh:
+   ```bash
+   python -m agent.start
+   ```
+3. Trên cửa sổ **«Ghép đôi lần đầu»**, điền thông tin:
+   - **Địa chỉ Server**: giữ `http://127.0.0.1:8000` nếu test trên cùng máy; hoặc nhập `http://<IP_LAN_CUA_SERVER>:8000` nếu chạy trên máy khác trong cùng mạng LAN/Wi-Fi *(nhớ mở cổng TCP `8000` trên Firewall máy Server nếu kết nối qua LAN)*.
+   - **Tên máy**: giữ mặc định hoặc đặt tên dễ nhớ (ví dụ `Laptop-Be-An`).
+   - **Mã ghép đôi 8 ký tự**: nhập mã vừa lấy ở bước 1.
+   - **Tick ô đồng ý** *(nguyên tắc minh bạch NT1)* → bấm **«Ghép đôi & Bắt đầu»**.
+4. Dashboard phụ huynh sẽ tự hiện thanh thông báo **«Ghép đôi thành công»**. Mở tab **«Điều khiển từ xa»** sẽ thấy thiết bị ở trạng thái **`online`**.
+
+### Bước D: Kiểm tra nhanh với dữ liệu thật
+
+- **Thêm ứng dụng cần quản lý**: vào tab **«Ứng dụng & Khung giờ»**, bấm chọn file **`.exe`** (hệ thống tự tính mã **SHA-256** ngay trên trình duyệt, không upload file lên server) rồi lưu.
+- **Kiểm tra điều khiển realtime (`< 1s`)**: vào tab **«Điều khiển từ xa»**, bấm **«Khóa máy ngay»** → cửa sổ *Máy của em* đổi ngay sang **`ĐANG KHÓA MÁY`**; bấm **«Mở khóa»** để mở lại.
+- **Kiểm tra đối thoại 2 chiều**: trên cửa sổ *Máy của em*, bấm **«Xin thêm giờ»** → trên Dashboard phụ huynh sẽ hiện thông báo nổi, vào tab **«Yêu cầu»** bấm **«Duyệt»**.
+- **Xem dữ liệu sử dụng thật**: mở tab **«Báo cáo»** (hoặc tab *«Báo cáo của em»* trên Tray UI) — dữ liệu sẽ tự tăng lên sau mỗi kỳ gửi sự kiện của Agent (cắt lát mỗi 60s hoặc khi tắt ứng dụng/đóng Agent).
+
+---
+
+## 4. Chạy trên máy của bé — Tự động 1 lệnh duy nhất *(Chi tiết & các cờ tùy chọn)*
 
 Mở **1 terminal mới** (đã kích hoạt `.venv` như Bước 1), rồi chạy đúng 1 lệnh:
 
@@ -102,7 +155,7 @@ Mở **PowerShell bằng quyền Administrator** tại thư mục dự án (đã
 
 ---
 
-## 4. Demo nhanh 2 vai trò chỉ bằng trình duyệt (không cần máy thứ 2)
+## 5. Demo nhanh 2 vai trò chỉ bằng trình duyệt (không cần máy thứ 2)
 
 Phù hợp để kiểm tra nhanh toàn bộ nghiệp vụ mà không cần mở Agent hay cài `tkinter`:
 
@@ -116,9 +169,9 @@ Phù hợp để kiểm tra nhanh toàn bộ nghiệp vụ mà không cần mở
 
 ---
 
-## 5. Chế độ nâng cao & Triển khai HTTPS
+## 6. Chế độ nâng cao & Triển khai HTTPS
 
-### 5.1. Chạy Docker Compose + Caddy HTTPS (Khuyến nghị khi triển khai thật)
+### 6.1. Chạy Docker Compose + Caddy HTTPS (Khuyến nghị khi triển khai thật)
 
 Đóng gói `ogk-server` phía sau reverse proxy **Caddy** tự cấp TLS/HTTPS (hỗ trợ HTTP và WebSocket `/ws/device`, tự bật `OGK_SECURE=1` và `OGK_TRUST_PROXY=1`):
 
@@ -137,7 +190,7 @@ docker compose exec ogk-server python scripts/seed_demo.py
 - Kiểm tra trạng thái: `docker compose ps` (endpoint healthcheck nội bộ: `GET /healthz`).
 - Dữ liệu bền vững nằm trong các named volumes `ogk_data`, `caddy_data`, `caddy_config`.
 
-### 5.2. Chạy riêng từng thành phần bằng CLI (phục vụ debug/bảo vệ đồ án)
+### 6.2. Chạy riêng từng thành phần bằng CLI (phục vụ debug/bảo vệ đồ án)
 
 ```bash
 # Linux / macOS (dùng cổng 15353 để tránh 5353 của mDNS)
@@ -151,7 +204,7 @@ python -m agent.tray_ui --data-dir ./agent_data
 
 *(Trên Windows PowerShell, thay dòng `export ...` bằng `$env:OGK_AGENT_DIR = ".\agent_data"`.)*
 
-### 5.3. Test lọc gói tin DNS Proxy trực tiếp
+### 6.3. Test lọc gói tin DNS Proxy trực tiếp
 
 Khi Agent đang chạy ở cổng DNS `15353`:
 
@@ -166,7 +219,7 @@ Khi Agent đang chạy ở cổng DNS `15353`:
   nslookup -port=15353 dns.google 127.0.0.1
   ```
 
-### 5.4. Công cụ tính nhanh mã SHA-256 cho file `.exe`
+### 6.4. Công cụ tính nhanh mã SHA-256 cho file `.exe`
 
 Ngoài nút chọn file `.exe` trực tiếp trên tab *«Ứng dụng & Khung giờ»* của Web Dashboard, có thể chạy CLI hoặc hộp thoại Desktop:
 
@@ -179,7 +232,7 @@ python -m agent.hash_tool --pick                    # Mở hộp thoại chọn 
 
 ---
 
-## 6. Kiểm thử tự động (Pytest)
+## 7. Kiểm thử tự động (Pytest)
 
 Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục tạm (`tempfile`), không làm ảnh hưởng `ogk.db`:
 
@@ -191,7 +244,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 
 ---
 
-## 7. Biến môi trường cấu hình
+## 8. Biến môi trường cấu hình
 
 | Biến môi trường | Mặc định | Mô tả |
 |---|---|---|
@@ -205,7 +258,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 
 ---
 
-## 8. Giao thức API cho Agent
+## 9. Giao thức API cho Agent
 
 | Endpoint | Chức năng |
 |---|---|
@@ -221,7 +274,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 
 ---
 
-## 9. Xử lý sự cố thường gặp khi test
+## 10. Xử lý sự cố thường gặp khi test
 
 - **`ModuleNotFoundError: No module named 'httpx'`**: Quên kích hoạt `.venv` (chạy `source .venv/bin/activate` trên Linux/macOS hoặc `.\.venv\Scripts\Activate.ps1` trên Windows).
 - **`bash: :OGK_AGENT_DIR: command not found`**: Dán nhầm lệnh PowerShell (`$env:...`) vào `bash`. Hãy dùng `python -m agent.start` để không cần đặt biến môi trường này.
@@ -233,7 +286,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 
 ---
 
-## 10. Tài liệu kỹ thuật trong `docs/`
+## 11. Tài liệu kỹ thuật trong `docs/`
 
 - `docs/ARCHITECTURE.md`: Kiến trúc chi tiết, luồng dữ liệu, cơ chế đồng bộ đa luồng và sổ theo dõi nợ kỹ thuật.
 - `docs/THREATMODEL.md`: Phân tích mối đe dọa STRIDE & checklist OWASP ASVS.

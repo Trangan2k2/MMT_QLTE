@@ -111,3 +111,84 @@ def test_live_endpoint_reports_new_device_count():
     live1 = c.get(f"/children/{cid}/live").json()
     assert live1["device_count"] == 1 and live1["latest_device"] == "PC-Cua-Hoa"
     assert "seenDevs" in c.get(f"/children/{cid}?tab=profile").text
+
+
+def test_enroll_code_cleared_and_live_code_used_after_pairing():
+    c = TestClient(app)
+    cid, code = _setup_child_and_code(c, "launcher3@b.vn", "Bé Nam")
+
+    # Trước khi ghép đôi: trang profile hiện mã và /live báo code_used = False
+    prof_before = c.get(f"/children/{cid}?tab=profile&code={code}").text
+    assert f'class="code">{code}' in prof_before
+    live_before = c.get(f"/children/{cid}/live?code={code}").json()
+    assert live_before["code_used"] is False
+
+    # Ghép đôi thành công
+    r = c.post("/api/device/enroll", json={"code": code, "fingerprint": "fp-nam", "name": "Win-Child"})
+    assert r.status_code == 200
+
+    # Sau khi ghép đôi: /live báo code_used = True, profile tự ẩn mã đã dùng
+    live_after = c.get(f"/children/{cid}/live?code={code}").json()
+    assert live_after["code_used"] is True
+    assert live_after["device_count"] == 1 and live_after["latest_device"] == "Win-Child"
+
+    prof_after = c.get(f"/children/{cid}?tab=profile&code={code}").text
+    assert 'class="code">' not in prof_after
+    assert code not in prof_after
+
+    # Trang Tổng quan hiện thông báo kết nối thành công kèm tên máy
+    overview = c.get(f"/children/{cid}?tab=overview&paired=Win-Child")
+    assert overview.status_code == 200
+    assert "Kết nối thành công!" in overview.text and "Win-Child" in overview.text
+
+
+def test_remote_lock_unlock_alerts_status_and_os_lock(tmp_path):
+    import httpx
+
+    os_locked = []
+    runner = AgentRunner(
+        data_dir=tmp_path,
+        dns_port=0,
+        ipc_port=0,
+        os_lock=True,
+        os_lock_fn=lambda: os_locked.append(True),
+    )
+    runner._start_ipc()
+    base = f"http://127.0.0.1:{runner.bound_ipc_port}"
+    hdr = {"X-IPC-Token": runner.ipc_token}
+    try:
+        runner._apply_command({"cmd_id": 501, "type": "lock"})
+        assert runner.locked is True
+        assert os_locked == [True]
+        st = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
+        assert st["locked"] is True and st["lock_reason"] == "parent"
+        assert any(a["kind"] == "locked" and a["subject"] == "parent_lock" for a in st["alerts"])
+
+        runner._apply_command({"cmd_id": 502, "type": "unlock"})
+        assert runner.locked is False
+        st2 = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
+        assert st2["locked"] is False and st2["lock_reason"] == ""
+    finally:
+        runner.stop()
+
+
+def test_lock_screen_copy_and_ws_header_kwarg():
+    from agent.service import _ws_header_kwarg
+    from agent.tray_ui import format_alert_message, format_lock_screen_copy
+
+    assert "Phụ huynh đã tạm khóa" in format_alert_message({"kind": "locked", "subject": "parent_lock"})
+    assert "hết thời gian" in format_alert_message({"kind": "locked", "subject": "daily_limit"})
+
+    t_p, d_p = format_lock_screen_copy("parent", 30, 120)
+    assert "TẠM KHÓA" in t_p and "Mở khóa" in d_p
+    t_q, d_q = format_lock_screen_copy("quota", 120, 120)
+    assert "HẾT THỜI GIAN" in t_q and "120 / 120" in d_q
+
+    def _new_ws(uri, *, additional_headers=None):
+        return None
+
+    def _old_ws(uri, *, extra_headers=None):
+        return None
+
+    assert _ws_header_kwarg(_new_ws) == "additional_headers"
+    assert _ws_header_kwarg(_old_ws) == "extra_headers"

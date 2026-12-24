@@ -35,6 +35,8 @@ def format_alert_message(alert: dict) -> str:
     if kind == "quota_warning":
         return f"{prefix}Sắp hết thời gian dùng máy hôm nay (mốc {subj})."
     if kind == "locked":
+        if subj == "parent_lock":
+            return f"{prefix}Phụ huynh đã tạm khóa máy từ xa."
         return f"{prefix}Đã hết thời gian dùng máy hôm nay. Em có thể bấm «Xin thêm giờ»."
     if kind == "blocked_domain":
         reason = f" ({detail})" if detail else ""
@@ -45,6 +47,18 @@ def format_alert_message(alert: dict) -> str:
     if kind == "clock_anomaly":
         return f"{prefix}Phát hiện giờ hệ thống thay đổi bất thường."
     return f"{prefix}{kind}: {subj}"
+
+
+def format_lock_screen_copy(lock_reason: str, used_min: int, daily_limit_min: int) -> tuple[str, str]:
+    if lock_reason == "parent":
+        return (
+            "MÁY ĐANG TẠM KHÓA",
+            "Phụ huynh đã tạm khóa máy tính từ xa.\nMàn hình sẽ tự mở lại ngay khi phụ huynh bấm «Mở khóa».",
+        )
+    return (
+        "ĐÃ HẾT THỜI GIAN HÔM NAY",
+        f"Em đã dùng {used_min} / {daily_limit_min} phút cho phép hôm nay.\nEm có thể bấm «Xin thêm giờ» để gửi lời nhắn cho bố mẹ.",
+    )
 
 
 def format_report_text(rep: dict) -> str:
@@ -102,6 +116,8 @@ class TrayApp:
         self.headers: dict[str, str] = {}
         self._last_alert_id = 0
         self._last_blocked: dict | None = None
+        self._lock_win: tk.Toplevel | None = None
+        self._dialog_open = False
         self._refresh_headers()
 
         self.root = tk.Tk()
@@ -110,6 +126,9 @@ class TrayApp:
         self.status_var = tk.StringVar(value="Đang kết nối với dịch vụ...")
         self.info_var = tk.StringVar(value="")
         self.alert_var = tk.StringVar(value="")
+        self._lock_title_var = tk.StringVar(value="")
+        self._lock_desc_var = tk.StringVar(value="")
+        self._lock_usage_var = tk.StringVar(value="")
 
         tk.Label(self.root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(10, 2))
         tk.Label(self.root, textvariable=self.status_var, fg="#0f766e", font=("Segoe UI", 11, "bold")).pack(pady=2)
@@ -222,8 +241,62 @@ class TrayApp:
             self._last_blocked = None
             self.quick_btn.pack_forget()
         for a in new_alerts:
-            if a.get("kind") in ("quota_warning", "locked"):
+            if a.get("kind") == "quota_warning":
                 messagebox.showwarning("Thông báo thời gian", format_alert_message(a))
+
+    def _show_lock_screen(self, lock_reason: str, used: int, lim: int):
+        headline, detail = format_lock_screen_copy(lock_reason, used, lim)
+        self._lock_title_var.set(headline)
+        self._lock_desc_var.set(detail)
+        self._lock_usage_var.set(f"Hôm nay: {used} / {lim} phút")
+
+        if self._lock_win is not None and self._lock_win.winfo_exists():
+            if not self._dialog_open:
+                self._lock_win.lift()
+                self._lock_win.attributes("-topmost", True)
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Người Bạn Đồng Hành — Màn hình khóa")
+        win.configure(bg="#0f172a")
+        win.attributes("-fullscreen", True)
+        win.attributes("-topmost", True)
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        win.bind("<Alt-F4>", lambda _e: "break")
+        win.bind("<Escape>", lambda _e: "break")
+
+        box = tk.Frame(win, bg="#0f172a")
+        box.place(relx=0.5, rely=0.5, anchor="center")
+
+        tk.Label(
+            box, textvariable=self._lock_title_var, fg="#f8fafc", bg="#0f172a",
+            font=("Segoe UI", 26, "bold"),
+        ).pack(pady=(0, 14))
+        tk.Label(
+            box, textvariable=self._lock_desc_var, fg="#cbd5e1", bg="#0f172a",
+            font=("Segoe UI", 13), justify="center",
+        ).pack(pady=(0, 12))
+        tk.Label(
+            box, textvariable=self._lock_usage_var, fg="#5eead4", bg="#0f172a",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(pady=(0, 24))
+        tk.Button(
+            box, text="Xin thêm giờ / Gửi lời nhắn cho bố mẹ", command=self.ask_more_time,
+            bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=10,
+        ).pack()
+
+        win.lift()
+        win.focus_force()
+        self._lock_win = win
+
+    def _hide_lock_screen(self):
+        if self._lock_win is not None:
+            try:
+                if self._lock_win.winfo_exists():
+                    self._lock_win.destroy()
+            except Exception:
+                pass
+            self._lock_win = None
 
     def _poll(self):
         try:
@@ -232,17 +305,22 @@ class TrayApp:
                 d = r.json()
                 used = d.get("used_min", 0)
                 lim = d.get("daily_limit_min", 0)
-                locked = d.get("locked", False)
+                locked = bool(d.get("locked", False))
+                lock_reason = d.get("lock_reason") or ("parent" if locked else "")
                 self.status_var.set("ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used} / {lim} phút")
                 self.info_var.set(
                     f"Phiên bản luật: v{d.get('policy_version', 0)} · Hàng đợi sự kiện: {d.get('queued', 0)}"
                 )
                 self._handle_alerts(d.get("alerts") or [])
+                if locked:
+                    self._show_lock_screen(lock_reason, used, lim)
+                else:
+                    self._hide_lock_screen()
             elif r.status_code == 403:
                 self.status_var.set("Chưa xác thực được khóa IPC cục bộ")
         except Exception:
             self.status_var.set("Không kết nối được tới Service cục bộ")
-        self.root.after(3000, self._poll)
+        self.root.after(1000, self._poll)
 
     def refresh_report(self):
         try:
@@ -280,19 +358,30 @@ class TrayApp:
             messagebox.showerror("Lỗi", str(e))
 
     def ask_more_time(self):
-        mins = simpledialog.askinteger(
-            "Xin thêm giờ", "Em muốn xin thêm bao nhiêu phút?", initialvalue=15, minvalue=5, maxvalue=120
-        )
-        if not mins:
-            return
-        reason = simpledialog.askstring("Lý do", "Lý do gửi bố mẹ:")
-        if not reason:
-            return
+        self._dialog_open = True
+        parent = self._lock_win if (self._lock_win is not None and self._lock_win.winfo_exists()) else self.root
+        if self._lock_win is not None and self._lock_win.winfo_exists():
+            self._lock_win.attributes("-topmost", False)
         try:
-            self._ipc_post("/request", {"kind": "more_time", "minutes": mins, "reason": reason})
-            messagebox.showinfo("Đã gửi", "Yêu cầu xin thêm giờ đã được gửi tới phụ huynh.")
-        except Exception as e:
-            messagebox.showerror("Lỗi", str(e))
+            mins = simpledialog.askinteger(
+                "Xin thêm giờ", "Em muốn xin thêm bao nhiêu phút?",
+                initialvalue=15, minvalue=5, maxvalue=120, parent=parent,
+            )
+            if not mins:
+                return
+            reason = simpledialog.askstring("Lý do", "Lý do gửi bố mẹ:", parent=parent)
+            if not reason:
+                return
+            try:
+                self._ipc_post("/request", {"kind": "more_time", "minutes": mins, "reason": reason})
+                messagebox.showinfo("Đã gửi", "Yêu cầu xin thêm giờ đã được gửi tới phụ huynh.", parent=parent)
+            except Exception as e:
+                messagebox.showerror("Lỗi", str(e), parent=parent)
+        finally:
+            self._dialog_open = False
+            if self._lock_win is not None and self._lock_win.winfo_exists():
+                self._lock_win.attributes("-topmost", True)
+                self._lock_win.lift()
 
     def ask_open_app(self):
         exe = simpledialog.askstring("Xin mở ứng dụng", "Nhập tên file ứng dụng (ví dụ: puzzle.exe):")

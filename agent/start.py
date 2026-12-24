@@ -258,6 +258,7 @@ def main():
     p.add_argument("--dns-port", type=int, default=None, help="Cổng DNS cục bộ (tự chọn nếu bỏ trống)")
     p.add_argument("--ipc-port", type=int, default=LOCAL_IPC_PORT)
     p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS Windows về 127.0.0.1")
+    p.add_argument("--os-lock", action="store_true", help="Khóa luôn phiên Windows (LockWorkStation) khi phụ huynh bấm khóa máy")
     p.add_argument("--no-gui", action="store_true", help="Chỉ chạy console, không mở cửa sổ Tkinter")
     p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
     args = p.parse_args()
@@ -302,6 +303,7 @@ def main():
         dns_port=dns_port,
         ipc_port=args.ipc_port,
         manage_dns=args.manage_dns,
+        os_lock=(args.os_lock or os.getenv("OGK_OS_LOCK") == "1"),
     )
     if not use_gui:
         print(f"[OGK] Agent đang chạy (server={server_url}, dns_port={dns_port}, data_dir={data_dir})")

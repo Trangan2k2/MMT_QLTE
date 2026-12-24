@@ -266,8 +266,15 @@ def add_child(request: Request, name: str = Form(...), age: int = Form(...), p=D
     return RedirectResponse(f"/children/{c.id}", 303)
 
 @app.get("/children/{cid}")
-def child_page(cid: int, request: Request, tab: str = "overview", code: str = "", p=Depends(parent_of), db=Depends(get_db)):
+def child_page(cid: int, request: Request, tab: str = "overview", code: str = "", paired: str = "", p=Depends(parent_of), db=Depends(get_db)):
     c = own_child(db, p, cid)
+    paired = paired.strip()[:60]
+    if code:
+        ec = db.get(EnrollCode, sha(code.strip().upper()))
+        if not ec or ec.child_id != cid or ec.used or ec.expires <= now():
+            code = ""
+        else:
+            code = code.strip().upper()
     pol = json.loads(latest(db, cid).body); st = stats(db, cid, pol)
     gs, nowpct = groups_view(pol, st)
     devs_raw = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
@@ -287,12 +294,16 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
            for a in db.scalars(select(Audit).where(Audit.target == f"child:{cid}").order_by(Audit.id.desc()).limit(15))]
     return page(request, "child.html", c=c, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
                 tab=tab, pol=pol, st=st, gs=gs, nowpct=nowpct, devs=devs, online=online, reqs=reqs,
-                pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code,
+                pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code, paired=paired,
                 WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
 
 @app.get("/children/{cid}/live")
-def child_live(cid: int, p=Depends(parent_of), db=Depends(get_db)):
+def child_live(cid: int, code: str = "", p=Depends(parent_of), db=Depends(get_db)):
     own_child(db, p, cid)
+    code_used = False
+    if code:
+        ec = db.get(EnrollCode, sha(code.strip().upper()))
+        code_used = bool(ec and ec.child_id == cid and ec.used)
     devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
     pending_reqs = db.scalars(select(Req).where(Req.child_id == cid, Req.status == "pending").order_by(Req.id.desc())).all()
     latest_req = (
@@ -315,6 +326,7 @@ def child_live(cid: int, p=Depends(parent_of), db=Depends(get_db)):
         "online": any(is_device_online(d) for d in devs),
         "device_count": len(devs),
         "latest_device": devs[-1].name if devs else "",
+        "code_used": code_used,
         "anomalies": len(anoms),
         "latest_anomaly": latest_anom,
     }
