@@ -12,6 +12,7 @@
 | 6 | **Denial of Service** | Brute-force đăng nhập, spam ghép đôi hoặc gửi hàng loạt yêu cầu/sự kiện | Rate-limit theo IP/thiết bị (`rate()`), khóa tài khoản 15 phút sau 5 lần đăng nhập sai, giới hạn lô tối đa 200 sự kiện. |
 | 7 | **Elevation of Privilege** | Chiếm quyền phiên đăng nhập phụ huynh hoặc CSRF từ trang độc hại | Mật khẩu băm `scrypt`, cookie `HttpOnly` + `SameSite=Lax` (+ `Secure` khi HTTPS), kiểm tra CSRF token cho mọi POST. |
 | 8 | **Abuse / Stalkerware** | **Sản phẩm bị lạm dụng để theo dõi người lớn (stalkerware)** | Không có chế độ ẩn: biểu tượng khay bắt buộc hiển thị, service mở lại nếu bị tắt và tự dừng sau 120 giây nếu không hiện được (NT1), ghép đôi cần mã 8 ký tự + tick đồng ý, dữ liệu tối thiểu (NT2), tự xóa sau 90 ngày, có nút xóa sạch dữ liệu. |
+| 9 | **Spoofing / DoS** | Server mở ra Internet (`host_public.sh`): người lạ tự đăng ký, giả `X-Forwarded-For` để né rate-limit | `OGK_REGISTER=closed`, chỉ nghe `127.0.0.1` sau tunnel HTTPS, `ip()` lấy IP ngoài cùng bên phải do proxy ghi. Rủi ro còn lại: biết email có thể cố tình nhập sai để khóa tài khoản 15 phút; chưa có 2FA. |
 
 ## 2. Checklist OWASP ASVS (Mức cơ bản)
 - [x] **V2 Xác thực**: `scrypt` (N=16384, r=8, p=1), mật khẩu ≥ 10 ký tự, khóa tạm sau 5 lần sai, rate-limit.

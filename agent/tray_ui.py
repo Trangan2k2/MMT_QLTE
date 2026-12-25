@@ -233,6 +233,7 @@ class TrayApp:
         self._lock_maintain_job: str | None = None
         self._last_lock_respawn: float = 0.0
         self._dialog_open = False
+        self._time_warning: tk.Toplevel | None = None
         self._kbd_blocker = KeyboardLockBlocker()
         self._block_popup: tk.Toplevel | None = None
         self._block_popup_cooldown: dict[tuple[str, str], float] = {}
@@ -380,7 +381,7 @@ class TrayApp:
             action = self.icon.actions.get()
             self._show_window()
             if action == "more_time":
-                self.ask_more_time()
+                self.root.after(0, self.ask_more_time)   # hộp thoại mở ngoài _poll để không làm dừng nhịp báo hiện diện
 
     def _report_presence(self):
         """Báo cho agent biết biểu tượng còn hiển thị và em có đang thao tác hay không (đo trong đúng phiên của em)."""
@@ -495,6 +496,23 @@ class TrayApp:
         self._block_popup = pop
         pop.after(10000, lambda: pop.destroy() if pop.winfo_exists() else None)
 
+    def _show_time_warning(self, text: str):
+        """Cửa sổ nhắc giờ không chặn vòng lặp giao diện: hết giờ thì vẫn khóa dù em chưa bấm «Đã hiểu»."""
+        self._close_time_warning()
+        win = tk.Toplevel(self.root)
+        win.title("Thông báo thời gian")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        tk.Label(win, text=text, wraplength=360, justify="left", font=("Segoe UI", 11), padx=16, pady=14).pack()
+        tk.Button(win, text="Đã hiểu", command=win.destroy, padx=14).pack(pady=(0, 12))
+        win.geometry(f"+{max(10, win.winfo_screenwidth() // 2 - 200)}+80")
+        self._time_warning = win
+
+    def _close_time_warning(self):
+        if self._time_warning is not None and self._time_warning.winfo_exists():
+            self._time_warning.destroy()
+        self._time_warning = None
+
     def _handle_alerts(self, alerts: list[dict]):
         new_alerts = [a for a in alerts if int(a.get("id", 0)) > self._last_alert_id]
         if not new_alerts:
@@ -511,7 +529,7 @@ class TrayApp:
             self.quick_btn.pack_forget()
         for a in new_alerts:
             if a.get("kind") == "quota_warning":
-                messagebox.showwarning("Thông báo thời gian", format_alert_message(a))
+                self._show_time_warning(format_alert_message(a))
             elif a.get("kind") in ("blocked_app", "blocked_domain"):
                 self._show_block_popup(a)
 
@@ -598,6 +616,7 @@ class TrayApp:
         self._lock_desc_var.set(detail)
         self._lock_usage_var.set(f"Hôm nay: {used} / {lim} phút")
         self._kbd_blocker.start()
+        self._close_time_warning()
 
         if self._lock_win is not None and self._lock_win.winfo_exists():
             if not self._dialog_open:
