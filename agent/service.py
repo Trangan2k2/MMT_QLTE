@@ -74,6 +74,7 @@ class AgentRunner:
         os_lock_fn=None,
         require_tray: bool = False,
         launch_tray_fn=launch_tray_in_active_session,
+        hosts_fallback: bool = False,
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
@@ -134,7 +135,6 @@ class AgentRunner:
         self.hosts_fallback = hosts_fallback
         self._hosts_limit_active: bool | None = None
         self._last_net_snapshot = None
-        self._server_drift_reported = False
         self.dns_error = ""
         self._urgent_event_flush = threading.Event()
         self._win_ctrl_handler_ref = None
@@ -648,6 +648,9 @@ class AgentRunner:
             ssl_ctx = self.net.verify_tls if isinstance(self.net.verify_tls, ssl.SSLContext) else None
             ws_url = self.net.server_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws/device"
             hdr_key = _ws_header_kwarg(websockets.connect)
+            if ssl_ctx is None and ws_url.startswith("wss://"):
+                # Dùng cùng bộ CA với httpx: kho chứng chỉ Windows có thể chưa nạp CA gốc của Let's Encrypt
+                ssl_ctx = ssl.create_default_context(cafile=certifi.where())
             tls_kw = {"ssl": ssl_ctx} if ssl_ctx else {}
             while not self.stop_event.is_set():
                 tok = self.store.get_kv("access_token")

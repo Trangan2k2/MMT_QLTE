@@ -15,6 +15,7 @@ Các lần dùng AI trước 26/12/2026 do nhóm bổ sung từ lịch sử trò
 | 26/12/2026 | Claude (Opus 5.6) | Đối chiếu đồ án với đề, lập kế hoạch 2 ngày | Danh sách chỗ lệch đề, kế hoạch | Chạy 86 kiểm thử có sẵn, tái hiện lỗi tua đồng hồ bằng script | *(nhóm điền)* |
 | 26/12/2026 | Claude (Opus 5.6) | Sửa các chỗ lệch đề | Mã nguồn: đồng hồ tin cậy, biểu tượng khay, `win_service.py`, ghim CA, AES-GCM, ACL, vai trò admin, `bench.py`; 21 kiểm thử mới | 107/107 kiểm thử trên Linux; chạy thật server HTTPS và agent trên Linux. **Chưa kiểm chứng trên Windows** | *(nhóm điền)* |
 | 26/12/2026 | Claude (Opus 5.6) | Viết nháp báo cáo Word | Bản nháp báo cáo, sơ đồ, ảnh chụp giao diện | Đối chiếu với mã nguồn | *(nhóm điền)* |
+| 26/12/2026 | Claude (Opus 5.6) | Soạn kịch bản kiểm thử chức năng | Kịch bản kiểm thử; phát hiện và sửa 2 lỗi: agent không khởi động được sau khi gộp nhánh, cửa sổ nhắc giờ giữ chân màn hình khóa | Tái hiện từng lỗi trước khi sửa, 123/123 kiểm thử trên Linux | *(nhóm điền)* |
 
 ## AI làm sai và cách phát hiện
 
