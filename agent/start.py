@@ -16,6 +16,7 @@ import os
 import shutil
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .local_store import LocalStore
-from .net_client import CA_PIN_NAME, AgentNetClient, current_machine_fingerprint
+from .net_client import CA_PIN_HOST_KEY, CA_PIN_NAME, AgentNetClient, current_machine_fingerprint, url_host
 from .service import AgentRunner
 from .tray_ui import TrayApp, resolve_ipc_token
 from .win_dns import DEFAULT_BACKUP_PATH, WindowsDNSManager
@@ -57,6 +58,8 @@ def resolve_data_dir(explicit_dir: str = "") -> Path:
         ):
             return cwd_data
         return DEFAULT_DATA_DIR
+    if sys.platform == "win32" and os.path.exists(DEFAULT_DATA_DIR / "agent.db"):
+        return DEFAULT_DATA_DIR   # đã ghép đôi và khóa quyền (win_acl): cần nâng quyền, không tạo thư mục trống mới
     return Path.cwd() / "agent_data"
 
 
@@ -122,14 +125,42 @@ def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
     return check_ipc_state(ipc_port, data_dir) == "running"
 
 
+def _read_admin_token(data_dir: Path) -> str:
+    """Khóa để dừng agent, chỉ quản trị viên đọc được từ agent.db."""
+    db_path = data_dir / "agent.db"
+    if not db_path.exists():
+        return ""
+    try:
+        store = LocalStore(db_path)
+    except sqlite3.OperationalError:
+        return ""
+    try:
+        return store.get_kv("admin_token")
+    finally:
+        store.close()
+
+
+def pin_server_ca(data_dir: Path, ca_file: str, server_url: str) -> Path:
+    """Ghim CA cho đúng một máy chủ. Không ghi --server thì gắn với máy chủ đang ghép đôi."""
+    dest = data_dir / CA_PIN_NAME
+    shutil.copyfile(ca_file, dest)
+    store = LocalStore(data_dir / "agent.db")
+    try:
+        store.set_kv(CA_PIN_HOST_KEY, url_host(server_url))
+    finally:
+        store.close()
+    return dest
+
+
 def shutdown_ipc_runner(ipc_port: int, data_dir: Path, wait_sec: float = 3.0) -> bool:
     """Gửi lệnh /shutdown qua IPC cục bộ để nhường cổng cho tiến trình Administrator mới."""
     tok = resolve_ipc_token(data_dir=data_dir)
     if not tok:
         return False
+    headers = {"X-IPC-Token": tok, "X-Admin-Token": _read_admin_token(data_dir)}
     try:
         with httpx.Client(trust_env=False, timeout=2.0) as cli:
-            r = cli.post(f"http://127.0.0.1:{ipc_port}/shutdown", headers={"X-IPC-Token": tok}, json={})
+            r = cli.post(f"http://127.0.0.1:{ipc_port}/shutdown", headers=headers, json={})
         if r.status_code != 200:
             return False
     except httpx.RequestError:
@@ -395,10 +426,21 @@ def main():
             print("[OGK] Không có màn hình để mở giao diện.", file=sys.stderr)
         return
 
+    if sys.platform == "win32" and not _is_admin() and not _is_writable_dir(data_dir):
+        if use_gui and check_ipc_state(args.ipc_port, data_dir) == "running":
+            TrayApp(ipc_port=args.ipc_port, data_dir=data_dir).run()
+            return
+        print(
+            f"[OGK] Máy đã ghép đôi và dữ liệu ở {data_dir} chỉ quản trị viên mở được. "
+            "Hãy chạy lại bằng quyền Administrator.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     data_dir.mkdir(parents=True, exist_ok=True)
     if args.ca_file:
-        shutil.copyfile(args.ca_file, data_dir / CA_PIN_NAME)
-        print(f"[OGK] Đã ghim CA của máy chủ vào {data_dir / CA_PIN_NAME}")
+        dest = pin_server_ca(data_dir, args.ca_file, args.server.strip())
+        print(f"[OGK] Đã ghim CA của máy chủ vào {dest}")
     if args.re_enroll:
         if check_ipc_state(args.ipc_port, data_dir) == "running":
             shutdown_ipc_runner(args.ipc_port, data_dir)

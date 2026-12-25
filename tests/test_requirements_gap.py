@@ -1,6 +1,7 @@
 """Kiểm thử các chỗ từng lệch đề: chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa, ACL, vai trò admin."""
 import csv
 import datetime as dt
+import os
 import re
 import socket
 import sqlite3
@@ -107,10 +108,11 @@ def _service_runner(tmp_path, launch):
 
 
 def test_service_uses_idle_time_reported_by_tray(tmp_path):
-    r = _service_runner(tmp_path, lambda _d: "no_session")
+    r = _service_runner(tmp_path, lambda _d: os.getpid())   # tiến trình test đóng vai giao diện do service mở
     r._start_ipc()
     try:
         assert r._idle_seconds() == float("inf")
+        r._check_tray()
         post = lambda body: httpx.post(f"http://127.0.0.1:{r.bound_ipc_port}/tray", json=body,
                                        headers={"X-IPC-Token": r.ipc_token}, trust_env=False)
         assert post({"icon_visible": True, "idle_sec": 12}).status_code == 204

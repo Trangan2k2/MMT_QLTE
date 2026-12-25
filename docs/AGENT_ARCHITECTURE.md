@@ -101,7 +101,7 @@ Trong một tiến trình `AgentRunner`, có **4 nhóm luồng chạy song song*
 ## 3. Phân tích Chi tiết Logic từng Phân hệ
 
 ### 3.1. Khởi động, Ghép đôi & Cách ly Xung đột IPC (`agent/start.py`)
-1. **Chọn thư mục dữ liệu (`resolve_data_dir`)**: Ưu tiên `--data-dir` → biến môi trường `OGK_AGENT_DIR` → `%ProgramData%\OpenGuardKids` (nếu chạy trên Windows có quyền ghi Admin) → `./agent_data` tại thư mục hiện tại.
+1. **Chọn thư mục dữ liệu (`resolve_data_dir`)**: Ưu tiên `--data-dir` → biến môi trường `OGK_AGENT_DIR` → `%ProgramData%\OpenGuardKids` (nếu chạy trên Windows có quyền ghi Admin, hoặc đã ghép đôi ở đó: khi ấy xin nâng quyền thay vì tạo thư mục mới) → `./agent_data` tại thư mục hiện tại.
 2. **Ghép đôi có đồng thuận (`enroll_device`)**: Bắt buộc `agreed=True`. Sau khi `POST /api/device/enroll` thành công, Agent lưu đồng thời `device_id`, `access_token`, `refresh_token`, khóa công khai `pubkey` (Ed25519), `server_url` và `child_name` vào bảng `kv` của `agent.db`. Từ lần chạy thứ 2 trở đi, cả `agent.start` lẫn `AgentRunner` tự nạp lại `server_url` đã lưu mà không cần truyền tham số `--server`.
 3. **Phân biệt 3 trạng thái cổng IPC (`check_ipc_state`)**:
    - Gọi `GET http://127.0.0.1:47831/status` với `httpx.Client(trust_env=False)` (bỏ qua hoàn toàn System Proxy / VPN của Windows).

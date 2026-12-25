@@ -75,6 +75,11 @@ class ScreenTimeTracker:
         epoch = self._trusted_epoch + (self._mono() - self._trusted_mono)
         return dt.datetime.fromtimestamp(epoch, tz=self.tz).replace(tzinfo=None)
 
+    def now_utc_iso(self) -> str:
+        """Giờ UTC theo đồng hồ tin cậy, cùng định dạng với LocalStore."""
+        epoch = self._trusted_epoch + (self._mono() - self._trusted_mono)
+        return dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).replace(tzinfo=None).isoformat()
+
     def tick(self, locked: bool, daily_limit_min: int, extra_min: int = 0) -> list[tuple[str, str]]:
         """Cập nhật bộ đếm, trả về danh sách sự kiện/cảnh báo phát sinh."""
         events: list[tuple[str, str]] = []

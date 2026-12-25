@@ -20,6 +20,7 @@ class LocalStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._box = SecretBox(self.db_path.parent / "agent.key")
+        self.utc_now = _now_iso   # AgentRunner thay bằng đồng hồ tin cậy; dùng cho hạn chính sách ngoại tuyến
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._init_schema()
@@ -69,14 +70,14 @@ class LocalStore:
         with self._lock:
             self.conn.execute(
                 "INSERT OR REPLACE INTO policy_cache(id, version, body, sig, cached_at) VALUES (1, ?, ?, ?, ?)",
-                (version, json.dumps(body, ensure_ascii=False), sig, _now_iso()),
+                (version, json.dumps(body, ensure_ascii=False), sig, self.utc_now()),
             )
             self.conn.commit()
 
     def touch_policy(self):
         """Ghi nhận vừa liên lạc được với máy chủ: hạn N ngày ngoại tuyến tính từ lần cuối này."""
         with self._lock:
-            self.conn.execute("UPDATE policy_cache SET cached_at = ? WHERE id = 1", (_now_iso(),))
+            self.conn.execute("UPDATE policy_cache SET cached_at = ? WHERE id = 1", (self.utc_now(),))
             self.conn.commit()
 
     def load_policy(self) -> tuple[dict | None, str | None, str | None]:

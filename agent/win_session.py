@@ -13,8 +13,8 @@ def tray_command(data_dir: Path) -> str:
     )
 
 
-def launch_tray_in_active_session(data_dir: Path) -> str:
-    """Trả về 'launched', 'no_session' (chưa ai đăng nhập) hoặc 'error'."""
+def launch_tray_in_active_session(data_dir: Path) -> int | str:
+    """Trả về PID của giao diện vừa mở, 'no_session' (chưa ai đăng nhập) hoặc 'error'."""
     if sys.platform != "win32":
         return "error"
     import pywintypes
@@ -35,10 +35,10 @@ def launch_tray_in_active_session(data_dir: Path) -> str:
         si.lpDesktop = "winsta0\\default"
         env = win32profile.CreateEnvironmentBlock(token, False)
         flags = win32con.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT
-        win32process.CreateProcessAsUser(
+        _hproc, _hthread, pid, _tid = win32process.CreateProcessAsUser(
             token, None, tray_command(data_dir), None, None, False, flags, env, str(ROOT), si
         )
-        return "launched"
+        return pid
     except pywintypes.error as e:
         print(f"[OGK] Không mở được giao diện trong phiên {sid}: {e}")
         return "error"
