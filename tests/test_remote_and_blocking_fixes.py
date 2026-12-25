@@ -156,7 +156,7 @@ def test_ws_auth_error_detection():
 
 
 def test_old_ws_close_keeps_new_connection():
-    c, _cid, _t, code, _ = _family("ws@b.vn")
+    c, _cid, _t, code, _ = _family("ws-reconnect@b.vn")
     d = c.post("/api/device/enroll", json={"code": code, "fingerprint": "fp"}).json()
     h = {"Authorization": "Bearer " + d["token"]}
     with c.websocket_connect("/ws/device", headers=h):

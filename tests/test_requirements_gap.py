@@ -294,3 +294,35 @@ def test_upstream_failure_is_servfail_not_fake_block():
             assert s.recv(512)[3] & 15 == 2
     finally:
         proxy.stop()
+
+
+def test_time_warning_does_not_hold_back_lock_screen(monkeypatch):
+    """Cửa sổ nhắc giờ chưa được bấm «Đã hiểu» thì màn hình khóa vẫn phải hiện khi hết ân hạn."""
+    tk = pytest.importorskip("tkinter")
+    from agent import tray_ui
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("không có màn hình")
+    status = {"used_sec": 600, "daily_limit_min": 10, "locked": False,
+              "alerts": [{"id": 1, "kind": "quota_warning", "subject": "grace_60s"}]}
+
+    class Reply:
+        status_code = 200
+
+        def json(self):
+            return dict(status)
+
+    monkeypatch.setattr(tray_ui.TrayApp, "_ipc_get", lambda _s, _p: Reply())
+    monkeypatch.setattr(tray_ui.TrayApp, "_ipc_post", lambda _s, _p, _d: None)
+    app = tray_ui.TrayApp(ipc_token="t", require_icon=False)
+    seen = {}
+
+    def check():
+        seen.update(lock=app._lock_win is not None, warning=app._time_warning is not None)
+        app.root.destroy()
+
+    app.root.after(600, lambda: seen.update(first=app._time_warning is not None) or status.update(locked=True, lock_reason="quota"))
+    app.root.after(2500, check)
+    app.run()
+    assert seen == {"first": True, "lock": True, "warning": False}

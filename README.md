@@ -296,7 +296,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **107/107 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **123/123 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
