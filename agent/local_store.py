@@ -79,6 +79,7 @@ class LocalStore:
         locked: bool = False,
         locked_by_quota: bool = False,
         group_sec: dict[str, float] | None = None,
+        locked_by_schedule: bool = False,
     ):
         payload = {
             "date": day_iso,
@@ -86,6 +87,7 @@ class LocalStore:
             "extra_min": int(extra_min),
             "locked": bool(locked),
             "locked_by_quota": bool(locked_by_quota),
+            "locked_by_schedule": bool(locked_by_schedule),
             "group_sec": {k: round(max(0.0, float(v)), 2) for k, v in (group_sec or {}).items()},
         }
         self.set_kv("daily_state", json.dumps(payload, ensure_ascii=False))
@@ -97,6 +99,7 @@ class LocalStore:
             "extra_min": 0,
             "locked": False,
             "locked_by_quota": False,
+            "locked_by_schedule": False,
             "group_sec": {},
         }
         raw = self.get_kv("daily_state")
@@ -114,6 +117,7 @@ class LocalStore:
             "extra_min": int(data.get("extra_min", 0)),
             "locked": bool(data.get("locked", False)),
             "locked_by_quota": bool(data.get("locked_by_quota", False)),
+            "locked_by_schedule": bool(data.get("locked_by_schedule", False)),
             "group_sec": {str(k): float(v) for k, v in (data.get("group_sec") or {}).items()},
         }
 

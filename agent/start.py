@@ -25,6 +25,7 @@ from .local_store import LocalStore
 from .net_client import AgentNetClient, current_machine_fingerprint
 from .service import AgentRunner
 from .tray_ui import TrayApp, resolve_ipc_token
+from .win_dns import DEFAULT_BACKUP_PATH, WindowsDNSManager
 
 FALLBACK_DNS_PORTS = (15353, 15354, 15355)
 
@@ -177,9 +178,12 @@ def verify_enrollment_online(data_dir: Path, server_url: str, client_factory=Non
         old_timeout = getattr(net.client, "timeout", None)
         try:
             net.client.timeout = 3.0
-            if net.check_session_status() == "revoked":
+            status = net.check_session_status()
+            if status == "revoked":
                 store.clear_enrollment(keep_server_url=True)
                 return False
+            if status == "ok":   # nhớ địa chỉ mới (ví dụ chuyển từ IP LAN sang https công khai) mà không cần ghép đôi lại
+                store.set_kv("server_url", server_url.strip().rstrip("/"))
         finally:
             if old_timeout is not None:
                 net.client.timeout = old_timeout
@@ -393,6 +397,16 @@ def main():
                 st.clear_enrollment(keep_server_url=True)
             finally:
                 st.close()
+    if (
+        sys.platform == "win32" and _is_admin() and not args.tray_only
+        and DEFAULT_BACKUP_PATH.exists() and check_ipc_state(args.ipc_port, data_dir) == "down"
+    ):
+        # Lần chạy trước bị tắt đột ngột: DNS còn trỏ 127.0.0.1 nên chưa thể phân giải tên miền của Server
+        print("[OGK] Đang khôi phục DNS còn sót từ lần chạy trước...", flush=True)
+        try:
+            WindowsDNSManager(register_atexit=False).restore(force=True)
+        except Exception as e:
+            print(f"[OGK] Chưa khôi phục được DNS cũ: {e}", file=sys.stderr)
     enrolled, saved_server = is_enrolled(data_dir)
     server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
     if enrolled and not args.enroll and not args.tray_only:
@@ -468,6 +482,10 @@ def main():
         dns_port=dns_port,
         ipc_port=eff_ipc_port,
         manage_dns=eff_manage_dns,
+        hosts_fallback=(
+            sys.platform == "win32" and _is_admin() and not eff_manage_dns
+            and args.dns_port is None and not args.no_manage_dns
+        ),
         os_lock=(args.os_lock or os.getenv("OGK_OS_LOCK") == "1"),
     )
     if not use_gui:

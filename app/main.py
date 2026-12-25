@@ -1,7 +1,8 @@
-import os, re, csv, io, json, base64, hashlib, secrets, asyncio, datetime as dt
+import os, re, csv, ipaddress, io, json, base64, hashlib, secrets, asyncio, datetime as dt
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from typing import Literal
+from urllib.parse import urlsplit
 from fastapi import FastAPI, Depends, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Header
 from fastapi.responses import RedirectResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
@@ -22,18 +23,42 @@ WEB_CATS = [("education", "Giáo dục & học liệu"), ("entertainment", "Gi�
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 EXE = re.compile(r"^[A-Za-z0-9._-]{1,60}$")
 DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
-PERMANENT_EXEMPT = {"edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"}
+PERMANENT_EXEMPT = {"edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn", "bocongan.gov.vn", "moh.gov.vn"}
+SUFFIX_2ND = {"com", "co", "edu", "gov", "org", "net", "ac"}   # com.vn, co.uk...: cả một vùng, không phải một trang
+PROXY_NETS = [ipaddress.ip_network(n) for n in
+              ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7")]
 ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 # ---------- tiện ích ----------
+def _is_proxy_hop(h):
+    try: a = ipaddress.ip_address(h)
+    except ValueError: return False
+    return any(a in n for n in PROXY_NETS if n.version == a.version)
+
+def clean_domain(raw):
+    """Chuẩn hóa thứ người dùng nhập (URL đầy đủ, www., hoa/thường) về tên miền; sai thì báo 422."""
+    s = (raw or "").strip().lower()
+    try: host = (urlsplit(s if "://" in s else "//" + s).hostname or "").strip(".").removeprefix("www.")
+    except ValueError: host = ""
+    try: host = host.encode("idna").decode() if host else ""
+    except UnicodeError: host = ""
+    if not DOMAIN_RE.match(host) or len(host) > 100:
+        raise HTTPException(422, "Tên miền không hợp lệ (ví dụ đúng: example.com)")
+    lab = host.split(".")
+    if host not in PERMANENT_EXEMPT and len(lab) == 2 and len(lab[1]) == 2 and lab[0] in SUFFIX_2ND:
+        raise HTTPException(422, f"«{host}» là đuôi chung của rất nhiều trang, hãy nhập tên miền cụ thể")
+    return host
+
 def sha(s): return hashlib.sha256(s.encode()).hexdigest()
 def ip(r):
     if os.getenv("OGK_SECURE") == "1" or os.getenv("OGK_TRUST_PROXY") == "1":
-        xff = r.headers.get("x-forwarded-for", "")
-        if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                return first
+        # Proxy nối IP thật vào CUỐI chuỗi, phần đầu do client tự khai nên có thể bị giả mạo để né rate-limit.
+        hops = [h.strip() for h in r.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+        for h in reversed(hops):
+            if not _is_proxy_hop(h):
+                return h
+        if hops:
+            return hops[-1]
     return r.client.host if r.client else "?"
 def canon(d): return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
@@ -182,8 +207,10 @@ def make_device(db, request, code, name, fp, short_lived=True):
 
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 templates.env.filters["hm"] = lambda m: f"{m // 60}g {m % 60:02d}p" if m >= 60 else f"{m}p"
+def can_register(): return os.getenv("OGK_REGISTER", "open") != "closed"
 def page(request, name, status=200, **ctx):
     ctx["csrf"] = getattr(request.state, "csrf", "")
+    ctx["can_register"] = can_register()
     return templates.TemplateResponse(request, name, ctx, status_code=status)
 
 def get_db():
@@ -237,6 +264,8 @@ def start_session(db, p):
 
 @app.post("/register")
 def register(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
+    if not can_register():
+        return page(request, "login.html", 403, error="Máy chủ này không mở đăng ký tài khoản mới")
     rate("reg:" + ip(request), 5, 3600)
     email = email.lower().strip()
     if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) or len(password) < 10:
@@ -318,7 +347,8 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
                 pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code, paired=paired,
                 today_base_limit=today_base_limit, extra_today_min=extra_today_min,
                 effective_limit_today=effective_limit_today, is_weekend=is_weekend,
-                WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
+                WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p,
+                server_url=(os.getenv("OGK_PUBLIC_URL") or str(request.base_url)).rstrip("/"))
 
 @app.get("/children/{cid}/live")
 def child_live(cid: int, code: str = "", p=Depends(parent_of), db=Depends(get_db)):
@@ -366,7 +396,8 @@ def _csv_safe(val) -> str:
 async def push_device_ws(did: int, payload: dict):
     if ws := live.get(did):
         try: await ws.send_json(payload)
-        except Exception: live.pop(did, None)
+        except Exception:
+            if live.get(did) is ws: live.pop(did, None)
 
 async def notify_policy_ws(db, cid: int):
     v = latest(db, cid).version
@@ -468,9 +499,7 @@ async def set_web(cid: int, request: Request, p=Depends(parent_of), ok=Depends(v
 @app.post("/children/{cid}/web/domains/add")
 async def web_domain_add(cid: int, request: Request, list_type: Literal["exempt", "custom_block"] = Form(...),
                          domain: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
-    dom = domain.strip().lower().strip(".")
-    if not DOMAIN_RE.match(dom) or len(dom) > 100:
-        raise HTTPException(422, "Tên miền không hợp lệ (chỉ nhập tên miền, ví dụ example.com)")
+    dom = clean_domain(domain)
     if list_type == "custom_block" and any(dom == ex or dom.endswith("." + ex) for ex in PERMANENT_EXEMPT):
         raise HTTPException(422, "Không thể chặn tên miền miễn chặn vĩnh viễn (NT6)")
     other = "custom_block" if list_type == "exempt" else "exempt"
@@ -556,6 +585,7 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
     r = db.get(Req, rid)
     if not r: raise HTTPException(404)
     c = own_child(db, p, r.child_id)
+    dom = clean_domain(r.subject) if decision == "approve" and r.kind == "unblock_domain" and r.subject else ""
     if r.status == "pending":
         new_cmd = None; policy_changed = False
         r.status, r.answered_at = ("approved" if decision == "approve" else "denied"), now()
@@ -567,9 +597,9 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
             for a in body["apps"]:
                 if a["exe"].lower() == r.subject.lower(): a["enabled"] = True
             issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
-        if decision == "approve" and r.kind == "unblock_domain" and r.subject:
+        if dom:
             body = json.loads(latest(db, c.id).body)
-            dom = r.subject.lower().strip()
+            body["custom_block"] = [x for x in body.get("custom_block", []) if x.lower().strip(".").removeprefix("www.") != dom]
             exempt = body.setdefault("exempt", [])
             if dom not in exempt: exempt.append(dom)
             issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
@@ -620,10 +650,18 @@ def enroll(request: Request, b: EnrollIn, db=Depends(get_db)):
     return {"device_id": d.id, "token": tok, "refresh_token": rtok, "expires_in": 900,
             "pubkey": PUB, "child_name": db.get(Child, d.child_id).name}
 
+_refresh_grace: dict[str, tuple[int, dt.datetime]] = {}   # hash refresh token vừa xoay -> (thiết bị, hạn dùng lại 1 lần)
+
 @app.post("/api/device/refresh")
 def refresh_token(b: RefreshIn, db=Depends(get_db)):
-    d = db.scalar(select(Device).where(Device.refresh_hash == sha(b.refresh_token), Device.revoked == False))  # noqa: E712
+    h = sha(b.refresh_token)
+    d = db.scalar(select(Device).where(Device.refresh_hash == h, Device.revoked == False))  # noqa: E712
+    if not d and (g := _refresh_grace.pop(h, None)) and g[1] > now():
+        # Rớt mạng đúng lúc server đã xoay token mà máy bé chưa nhận được: cho thử lại thay vì mất ghép đôi
+        d = db.scalar(select(Device).where(Device.id == g[0], Device.revoked == False))  # noqa: E712
     if not d: raise HTTPException(401, "Refresh token không hợp lệ")
+    for k in [k for k, g in _refresh_grace.items() if g[1] <= now()]: _refresh_grace.pop(k, None)
+    if d.refresh_hash == h: _refresh_grace[h] = (d.id, now() + dt.timedelta(minutes=2))   # token dùng lại thì không gia hạn nữa
     tok, rtok = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     d.token_hash, d.refresh_hash, d.token_expires = sha(tok), sha(rtok), now() + dt.timedelta(minutes=15)
     db.commit()
@@ -674,6 +712,7 @@ def ingest(b: EventsIn, d=Depends(dev_auth), db=Depends(get_db)):
 @app.post("/api/device/requests")
 def new_request(b: ReqIn, d=Depends(dev_auth), db=Depends(get_db)):
     rate(f"req:{d.id}", 10, 3600)
+    if b.kind == "unblock_domain" and b.subject: clean_domain(b.subject)   # chỉ kiểm tra, chuẩn hóa khi duyệt
     r = Req(child_id=d.child_id, device_id=d.id, kind=b.kind, subject=b.subject, reason=b.reason, minutes=b.minutes, created_at=now())
     db.add(r)
     pol_ver = latest(db, d.child_id).version
@@ -721,7 +760,8 @@ async def ws_device(ws: WebSocket):
                     c = db.get(Command, int(m["ack"]))
                     if c and c.device_id == did: c.status = "done"; db.commit()
     except WebSocketDisconnect: pass
-    finally: live.pop(did, None)
+    finally:   # máy bé có thể đã nối lại bằng socket mới trước khi socket cũ báo đứt
+        if live.get(did) is ws: live.pop(did, None)
 
 
 # ---------- web cho bé («Máy của em») ----------

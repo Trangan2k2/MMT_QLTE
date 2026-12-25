@@ -186,6 +186,29 @@ function Set-DohFirewallRules {
     }
 }
 
+function New-DnsBackupEntry {
+    param([Parameter(Mandatory = $true)]$Adapter)
+    $guid = [string]$Adapter.InterfaceGuid
+    $nameServer = Get-RegistryNameServer -InterfaceGuid $guid
+    $isStatic = -not [string]::IsNullOrWhiteSpace($nameServer)
+    if ($isStatic) {
+        $candidates = @($nameServer -split '[,\s]+')
+    } else {
+        $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+        $candidates = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+    }
+    $servers = @($candidates | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
+    })
+    return [PSCustomObject]@{
+        InterfaceAlias  = [string]$Adapter.Name
+        InterfaceIndex  = [int]$Adapter.ifIndex
+        InterfaceGuid   = $guid
+        IsStatic        = [bool]($isStatic -and $servers.Count -gt 0)
+        ServerAddresses = [string[]]$servers
+    }
+}
+
 function Enable-OgkDns {
     Assert-Administrator
     $adapters = @(Get-UpAdapters)
@@ -194,42 +217,32 @@ function Enable-OgkDns {
         return
     }
 
-    # Chỉ ghi backup mới nếu chưa có backup đang active để tránh ghi đè DNS gốc bằng 127.0.0.1
-    if (-not (Test-Path -LiteralPath $BackupPath)) {
-        $backupEntries = @()
-        foreach ($adapter in $adapters) {
-            $guid = [string]$adapter.InterfaceGuid
-            $nameServer = Get-RegistryNameServer -InterfaceGuid $guid
-            $isStatic = -not [string]::IsNullOrWhiteSpace($nameServer)
-            $currentServers = @()
-            if ($isStatic) {
-                $currentServers = @($nameServer -split '[,\s]+' | Where-Object {
-                    -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
-                })
-                if ($currentServers.Count -eq 0) {
-                    $isStatic = $false
+    # Giữ nguyên các mục backup đã có (tránh ghi đè DNS gốc bằng 127.0.0.1), chỉ bổ sung card mạng mới
+    $backupEntries = @()
+    if (Test-Path -LiteralPath $BackupPath) {
+        $saved = Get-Content -LiteralPath $BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($entry in @($saved.adapters)) {
+            if ($null -ne $entry) {
+                $backupEntries += [PSCustomObject]@{
+                    InterfaceAlias  = [string]$entry.InterfaceAlias
+                    InterfaceIndex  = [int]$entry.InterfaceIndex
+                    InterfaceGuid   = [string]$entry.InterfaceGuid
+                    IsStatic        = [bool]$entry.IsStatic
+                    ServerAddresses = [string[]]@($entry.ServerAddresses | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
                 }
-            } else {
-                $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-                $currentServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Where-Object {
-                    -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
-                })
-            }
-
-            $backupEntries += [PSCustomObject]@{
-                InterfaceAlias  = [string]$adapter.Name
-                InterfaceIndex  = [int]$adapter.ifIndex
-                InterfaceGuid   = $guid
-                IsStatic        = [bool]$isStatic
-                ServerAddresses = $currentServers
             }
         }
-
+    }
+    $knownGuids = @($backupEntries | ForEach-Object { $_.InterfaceGuid })
+    $newAdapters = @($adapters | Where-Object { $knownGuids -notcontains [string]$_.InterfaceGuid })
+    if ($newAdapters.Count -gt 0) {
+        foreach ($adapter in $newAdapters) {
+            $backupEntries += New-DnsBackupEntry -Adapter $adapter
+        }
         $backupDir = Split-Path -Parent $BackupPath
         if (-not [string]::IsNullOrWhiteSpace($backupDir) -and -not (Test-Path -LiteralPath $backupDir)) {
             New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
         }
-
         $payload = [PSCustomObject]@{
             created_at  = (Get-Date).ToUniversalTime().ToString('o')
             dns_address = $DnsAddress

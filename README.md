@@ -190,6 +190,32 @@ docker compose exec ogk-server python scripts/seed_demo.py
 - Kiểm tra trạng thái: `docker compose ps` (endpoint healthcheck nội bộ: `GET /healthz`).
 - Dữ liệu bền vững nằm trong các named volumes `ogk_data`, `caddy_data`, `caddy_config`.
 
+### 6.1b. Cha mẹ kết nối từ mọi nơi (4G, cơ quan...) — `host_public.sh`
+
+Chạy trên máy đặt Server (Linux). Script mở Server ra Internet qua **HTTPS** bằng tunnel đi ra ngoài nên **không cần mở cổng modem hay IP tĩnh**, chạy được cả sau CGNAT:
+
+```bash
+# Khuyến nghị: Tailscale Funnel, địa chỉ cố định https://<tên-máy>.<tailnet>.ts.net
+sudo tailscale up
+sudo tailscale set --operator=$USER      # chỉ cần 1 lần
+./host_public.sh
+
+# Demo nhanh không cần tài khoản (cần cài cloudflared; địa chỉ ĐỔI mỗi lần chạy)
+./host_public.sh --cloudflare
+
+# Đã có tên miền/tunnel riêng trỏ về 127.0.0.1:8000
+./host_public.sh --url https://ogk.example.com
+```
+
+- **Cha mẹ** chỉ cần mở địa chỉ `https://...` đó trên điện thoại rồi đăng nhập, không phải cài gì thêm.
+- **Máy của bé** cũng phải dùng địa chỉ này thì mới nhận lệnh khi ra khỏi nhà. Máy đã ghép đôi chỉ cần chạy 1 lần (tự nhớ, không phải ghép đôi lại nếu vẫn là cùng CSDL và khóa ký của Server):
+  ```bash
+  python -m agent.start --server https://<địa-chỉ-công-khai>
+  ```
+- Lần đầu script hỏi email + mật khẩu ngay trên terminal để tạo tài khoản phụ huynh. **Đăng ký trên web bị khóa** (`OGK_REGISTER=closed`); thêm tài khoản khác bằng `python scripts/create_parent.py`.
+- Khác với `host_setup.sh` (xóa sạch CSDL mỗi lần chạy để test), `host_public.sh` **giữ nguyên** tài khoản và ghép đôi. **Không** chạy `host_setup.sh` trên máy đang dùng thật.
+- Máy đặt Server phải bật và có mạng; tắt máy thì cha mẹ không truy cập được, còn máy bé vẫn áp luật đã lưu.
+
 ### 6.2. Chạy riêng từng thành phần bằng CLI (phục vụ debug/bảo vệ đồ án)
 
 ```bash
@@ -240,7 +266,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **101/101 PASSED** (bao gồm DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
@@ -253,6 +279,8 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 | `OGK_TZ_HOURS` | `7` | Múi giờ gia đình (UTC+7 cho Việt Nam) |
 | `OGK_SECURE` | *(trống)* | Đặt `1` khi chạy sau HTTPS để bật cờ `Secure` cho cookie (và tin `X-Forwarded-For`) |
 | `OGK_TRUST_PROXY` | *(trống)* | Đặt `1` khi chạy sau reverse proxy (như Caddy) để đọc IP client thật từ `X-Forwarded-For` |
+| `OGK_REGISTER` | `open` | Đặt `closed` để khóa đăng ký tài khoản trên web (bắt buộc khi mở ra Internet) |
+| `OGK_PUBLIC_URL` | *(trống)* | Địa chỉ công khai hiển thị ở mục ghép đôi; bỏ trống thì lấy theo địa chỉ đang truy cập |
 | `OGK_AGENT_DIR` | `./agent_data` *(khi dùng `agent.start`)* / `%ProgramData%\OpenGuardKids` *(Windows Admin)* | Thư mục lưu `agent.db` cục bộ của Agent |
 | `OGK_IPC_TOKEN` | *(tự sinh trong `agent.db`)* | Khóa xác thực IPC thủ công (không cần đặt khi dùng `--data-dir`) |
 
@@ -282,6 +310,8 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 - **Lỗi `Address already in use` trên cổng `47831` (IPC)**: Đã có tiến trình `agent.service` cũ đang chạy nền. Hãy dùng `python -m agent.start` (tự kết nối lại bản đang chạy) hoặc tắt tiến trình cũ (`pkill -f "agent.service"`).
 - **Lỗi `Address already in use` trên cổng `5353` / `PermissionError` cổng `53`**: Cổng `5353` thường bị `avahi-daemon` (mDNS) chiếm; hãy dùng `python -m agent.start` (tự chọn `15353`) hoặc truyền `--dns-port 15353`.
 - **Lỗi thiếu `tkinter` trên Linux**: Cài thêm gói `sudo apt install python3-tk` (Ubuntu/Debian) hoặc `sudo pacman -S tk` (Arch), hoặc chạy kèm `--no-gui`.
+- **Trang nhóm «Hạn chế» bị chặn dù không chọn «Chặn»**: «Hạn chế» chỉ mở trong khung giờ/hạn mức của nhóm Giải trí (mặc định 06:00–21:00). Test ban đêm thì đổi khung giờ nhóm hoặc chọn «Cho phép».
+- **Đã chặn nhưng tab đang mở vẫn chạy**: kết nối cũ của trình duyệt còn sống; đóng tab/trình duyệt rồi mở lại. Trình duyệt đang chạy lúc bật Agent lần đầu cần khởi động lại để nhận chính sách tắt DoH.
 - **Đăng nhập sai 5 lần bị khóa 15 phút**: Cơ chế chống brute-force; chờ 15 phút hoặc xóa `ogk.db` và seed lại khi test cục bộ.
 
 ---

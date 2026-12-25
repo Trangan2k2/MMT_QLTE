@@ -5,6 +5,7 @@ import datetime as dt
 import re
 import socket
 import sys
+import threading
 from urllib.parse import urlparse
 import uuid
 import httpx
@@ -59,6 +60,11 @@ class AgentNetClient:
             trust_env=not is_local,
         )
         self.auth_revoked: bool = False
+        self._refresh_lock = threading.Lock()
+
+    @property
+    def server_host(self) -> str:
+        return (urlparse(self.server_url).hostname or "").lower()
 
     def _headers(self) -> dict[str, str]:
         tok = self.store.get_kv("access_token")
@@ -79,7 +85,15 @@ class AgentNetClient:
         self.store.set_kv("machine_fp", current_machine_fingerprint())
         return data
 
-    def refresh_access_token(self) -> bool:
+    def refresh_access_token(self, stale_token: str | None = None) -> bool:
+        """Xoay token. Nhiều luồng (WS, heartbeat, IPC) có thể cùng gặp 401: chỉ luồng đầu tiên xoay thật,
+        luồng sau thấy token đã khác `stale_token` thì dùng luôn token mới."""
+        with self._refresh_lock:
+            if stale_token is not None and self.store.get_kv("access_token") != stale_token:
+                return True
+            return self._rotate_token()
+
+    def _rotate_token(self) -> bool:
         rtok = self.store.get_kv("refresh_token")
         if not rtok:
             return False
@@ -92,16 +106,23 @@ class AgentNetClient:
             return False
         if r.status_code != 200:
             return False
-        data = r.json()
+        try:
+            data = r.json()
+            tok, new_rtok = data["token"], data["refresh_token"]
+        except (ValueError, KeyError, TypeError):  # trang chờ của Wi-Fi công cộng/tunnel trả HTML 200
+            return False
         self.auth_revoked = False
-        self.store.set_kv("access_token", data["token"])
-        self.store.set_kv("refresh_token", data["refresh_token"])
+        self.store.set_kv("access_token", tok)
+        self.store.set_kv("refresh_token", new_rtok)
         return True
 
     def _req(self, method: str, path: str, **kwargs) -> httpx.Response:
+        used_tok = self.store.get_kv("access_token")
         r = self.client.request(method, path, headers=self._headers(), **kwargs)
+        if r.status_code == 200:
+            self.auth_revoked = False
         if r.status_code == 401:
-            if self.refresh_access_token():
+            if self.refresh_access_token(stale_token=used_tok):
                 r = self.client.request(method, path, headers=self._headers(), **kwargs)
                 if r.status_code == 401:
                     self.auth_revoked = True
@@ -151,8 +172,9 @@ class AgentNetClient:
                 "/api/device/heartbeat",
                 json={"policy_version": policy_version, "used_today_sec": used_today_sec, "state": state, "acks": acks},
             )
-            return r.json() if r.status_code == 200 else None
-        except httpx.RequestError:
+            data = r.json() if r.status_code == 200 else None
+            return data if isinstance(data, dict) else None
+        except (httpx.RequestError, ValueError):
             return None
 
     def flush_events(self) -> int:
@@ -172,10 +194,13 @@ class AgentNetClient:
                 break
             if r.status_code != 200:
                 break
-            acked = r.json().get("acked", [])
+            try:
+                acked = r.json().get("acked", [])
+            except (ValueError, AttributeError):
+                break
             self.store.ack_events(acked)
             total += len(acked)
-            if len(batch) < 200:
+            if len(batch) < 200 or not acked:
                 break
         return total
 

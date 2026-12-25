@@ -86,12 +86,14 @@ flowchart LR
 ### 3.3. Thứ tự ưu tiên quyết định tại DNS Proxy (`decide_domain`)
 Mỗi gói truy vấn DNS đi qua đúng 5 tầng ưu tiên từ cao xuống thấp:
 1. **Miễn chặn vĩnh viễn (NT6)**: Cổng khẩn cấp & giáo dục (`111.gov.vn`, `edu.vn`, `moet.gov.vn`, `chinhphu.vn`...) → **Luôn mở**, kể cả khi máy đang bị khóa.
-2. **Danh sách miễn trừ của phụ huynh (`policy.exempt`)**: Bao gồm các trang phụ huynh đã bấm duyệt mở chặn → **Luôn mở**.
+2. **Danh sách miễn trừ của phụ huynh (`policy.exempt`)**: Bao gồm các trang phụ huynh đã bấm duyệt mở chặn → **Luôn mở**, kèm CDN đi theo (`COMPANION_DOMAINS`) trừ khi CDN đó bị chặn thủ công. Riêng host của máy chủ OGK luôn được phân giải trước mọi luật để máy đang khóa vẫn nhận được lệnh mở khóa.
 3. **Chống vượt rào DoH (`DOH_ENDPOINTS`)**: `dns.google`, `cloudflare-dns.com`... → **Luôn chặn (`NXDOMAIN`)**.
 4. **Kiểm tra danh mục & trạng thái thời gian thực (`runtime_state`)**:
    - Danh mục có luật `"block"` → **Chặn**.
    - Máy đang bị `locked` → **Chặn** mọi tên miền ngoài danh sách miễn trừ ở tầng 1 & 2.
    - Danh mục có luật `"limit"` và máy đã hết hạn mức ngày hoặc ngoài khung giờ / hết hạn mức nhóm **Giải trí (`fun`)** → **Chặn**.
+> Tệp `hosts` của Windows chỉ được ghi khi proxy không điều khiển được DNS hệ thống. Windows tra `hosts` trước DNS nên ghi cả hai sẽ làm mất thông báo lý do chặn (NT4) và thiếu số liệu báo cáo.
+
 5. **Ép SafeSearch / Restricted Mode**: Trả bản ghi `A` về IP an toàn của Google, Bing, YouTube nếu `safesearch = True`; ngược lại chuyển tiếp gói tin lên `Upstream DNS`.
 
 ### 3.4. An toàn đa luồng (Thread-Safety) trên Agent

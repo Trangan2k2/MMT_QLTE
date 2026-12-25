@@ -6,6 +6,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -45,6 +46,26 @@ def classify_domain(domain: str, catalog: dict[str, str]) -> str:
     return catalog[hit] if hit else "unclassified"
 
 
+def _norm_domain(raw) -> str:
+    return str(raw or "").strip().lower().strip(".")
+
+
+def _expand_companions(domains) -> set[str]:
+    out: set[str] = set()
+    for d in domains:
+        out.add(d)
+        out.update(COMPANION_DOMAINS.get(d, ()))
+    return out
+
+
+def policy_domain_sets(policy: dict) -> tuple[set[str], set[str], set[str]]:
+    """Trả về (exempt, exempt kèm CDN đi theo, custom_block kèm CDN đi theo) đã chuẩn hóa."""
+    exempt = {d for d in map(_norm_domain, policy.get("exempt", [])) if d}
+    # "www.tiktok.com" phải chặn cả tiktok.com, m.tiktok.com và CDN chứ không chỉ riêng host www
+    custom = {d.removeprefix("www.") for d in map(_norm_domain, policy.get("custom_block", [])) if d}
+    return exempt, _expand_companions(d.removeprefix("www.") for d in exempt) | exempt, _expand_companions(custom)
+
+
 def decide_domain(
     domain: str,
     policy: dict,
@@ -56,7 +77,7 @@ def decide_domain(
     # 1. NT6: Miễn chặn vĩnh viễn + danh sách exempt của phụ huynh
     if match_domain_suffix(d, PERMANENT_EXEMPT_DOMAINS):
         return "allow", "nt6_exempt"
-    exempt = {x.lower().strip(".") for x in policy.get("exempt", []) if x}
+    exempt, exempt_all, custom_block = policy_domain_sets(policy)
     if match_domain_suffix(d, exempt):
         return "allow", "parent_exempt"
 
@@ -65,17 +86,12 @@ def decide_domain(
         return "block", "doh_endpoint"
 
     # 2.5. Danh sách tên miền chặn thủ công của phụ huynh (kèm tên miền CDN/media đi kèm)
-    custom_block: set[str] = set()
-    for x in policy.get("custom_block", []):
-        if not x:
-            continue
-        d_clean = x.lower().strip(".")
-        if d_clean:
-            custom_block.add(d_clean)
-            for comp in COMPANION_DOMAINS.get(d_clean, ()):
-                custom_block.add(comp)
     if match_domain_suffix(d, custom_block):
         return "block", "parent_block"
+
+    # 2.6. CDN/media đi kèm trang đã được miễn chặn (mở youtube.com thì googlevideo.com cũng phải mở)
+    if match_domain_suffix(d, exempt_all):
+        return "allow", "parent_exempt"
 
     # 3. Phân loại 6 nhóm & kiểm tra trạng thái khóa máy / hạn mức "limit"
     cat = classify_domain(d, catalog)
@@ -97,25 +113,18 @@ def decide_domain(
 
 def collect_blocked_domains(policy: dict, catalog: dict[str, str], runtime_state: dict | None = None) -> set[str]:
     """Thu thập danh sách tên miền cần chặn (phục vụ đồng bộ tệp hosts dự phòng trên Windows)."""
-    exempt = {x.lower().strip(".") for x in policy.get("exempt", []) if x}
-    blocked: set[str] = set()
+    exempt, exempt_all, custom_block = policy_domain_sets(policy)
 
-    def _is_exempt(dom: str) -> bool:
-        return bool(match_domain_suffix(dom, PERMANENT_EXEMPT_DOMAINS) or match_domain_suffix(dom, exempt))
+    def _is_exempt(dom: str, exempt_set: set[str]) -> bool:
+        return bool(match_domain_suffix(dom, PERMANENT_EXEMPT_DOMAINS) or match_domain_suffix(dom, exempt_set))
 
-    for raw in policy.get("custom_block", []):
-        d = str(raw or "").lower().strip(".")
-        if d and not _is_exempt(d):
-            blocked.add(d)
-            for comp in COMPANION_DOMAINS.get(d, ()):
-                if not _is_exempt(comp):
-                    blocked.add(comp)
+    blocked: set[str] = {d for d in custom_block if not _is_exempt(d, exempt)}
 
     web_rules = policy.get("web", {})
     limit_active = bool(runtime_state and (runtime_state.get("daily_exhausted") or runtime_state.get("fun_blocked")))
     for dom, cat in catalog.items():
         d = dom.lower().strip(".")
-        if not d or d.endswith(".example") or _is_exempt(d):
+        if not d or d.endswith(".example") or _is_exempt(d, exempt_all):
             continue
         rule = web_rules.get(cat, "allow")
         if rule == "block" or (rule == "limit" and limit_active):
@@ -155,6 +164,13 @@ def build_nxdomain(query: bytes, q_end: int) -> bytes:
     resp_flags = 0x8000 | rd | 0x0080 | 3   # QR=1, RA=1, RCODE=3 (NXDOMAIN)
     header = txid + struct.pack("!HHHHH", resp_flags, 1, 0, 0, 0)
     return header + query[12:q_end]
+
+
+def build_servfail(query: bytes, q_end: int) -> bytes:
+    """Upstream lỗi tạm thời: SERVFAIL để máy thử lại, không dùng NXDOMAIN (nghĩa là "tên miền không tồn tại")."""
+    resp = bytearray(build_nxdomain(query, q_end))
+    resp[3] = (resp[3] & 0xF0) | 2
+    return bytes(resp)
 
 
 def build_empty_noerror(query: bytes, q_end: int) -> bytes:
@@ -255,7 +271,10 @@ class DNSProxyServer:
         upstream_host: str = DEFAULT_UPSTREAM_DNS,
         upstream_port: int = 53,
         upstream_servers: list[tuple[str, int]] | None = None,
+        always_allow_hosts: set[str] | None = None,
     ):
+        # Máy chủ OGK phải luôn phân giải được, nếu không máy đang khóa sẽ không nhận được lệnh mở khóa
+        self.always_allow_hosts = {_norm_domain(h) for h in (always_allow_hosts or ()) if h}
         self.get_policy = get_policy
         self.catalog = catalog if catalog is not None else load_catalog()
         self.on_event = on_event
@@ -266,6 +285,7 @@ class DNSProxyServer:
         self.upstream_port = upstream_port
         self._upstream_lock = threading.Lock()
         self._upstream_servers: list[tuple[str, int]] = list(upstream_servers or [])
+        self._upstream_down_until: dict[tuple[str, int], float] = {}
         self._sock: socket.socket | None = None
         self._sock6: socket.socket | None = None
         self._tcp_sock: socket.socket | None = None
@@ -302,13 +322,17 @@ class DNSProxyServer:
         for item in candidates:
             if item not in deduped:
                 deduped.append(item)
-        return deduped
+        # Upstream vừa lỗi (ví dụ DNS của mạng Wi-Fi cũ) bị xếp cuối 30s để không làm chậm mọi truy vấn
+        now_m = time.monotonic()
+        return sorted(deduped, key=lambda it: self._upstream_down_until.get(it, 0.0) > now_m)
 
     def handle_packet(self, packet: bytes) -> bytes:
         parsed = parse_dns_question(packet)
         if not parsed:
             return packet
         qname, qtype, _qclass, q_end = parsed
+        if qname in self.always_allow_hosts:
+            return self._forward_upstream(packet) or build_servfail(packet, q_end)
         pol = self.get_policy()
         rstate = self.get_runtime_state() if self.get_runtime_state else None
         action, detail = decide_domain(qname, pol, self.catalog, runtime_state=rstate)
@@ -333,7 +357,7 @@ class DNSProxyServer:
 
         if self.on_event and qtype in (1, 28) and reportable:
             self.on_event("domain_query", sld, detail)
-        return self._forward_upstream(packet) or build_nxdomain(packet, q_end)
+        return self._forward_upstream(packet) or build_servfail(packet, q_end)
 
     def _forward_upstream_tcp(self, packet: bytes, host: str, port: int, timeout: float = 2.0) -> bytes | None:
         try:
@@ -352,23 +376,32 @@ class DNSProxyServer:
 
     def _forward_upstream(self, packet: bytes) -> bytes | None:
         upstreams = self._effective_upstreams()
-        udp_timeout = 1.5 if len(upstreams) > 1 else 2.5
+        udp_timeout = 1.0 if len(upstreams) > 1 else 2.5
         for host, port in upstreams:
             data: bytes | None = None
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                     s.settimeout(udp_timeout)
-                    s.sendto(packet, (host, port))
-                    data, _ = s.recvfrom(4096)
+                    s.connect((host, port))  # chỉ nhận gói từ đúng upstream
+                    s.send(packet)
+                    data = s.recv(65535)
+                    if data[:2] != packet[:2]:
+                        data = None
             except OSError:
                 data = None
+            if data:
+                self._upstream_down_until.pop((host, port), None)
+            else:
+                self._upstream_down_until[(host, port)] = time.monotonic() + 30.0
             if data and len(data) >= 4 and (data[2] & 0x02):  # TC=1 -> thử lại qua TCP
                 tcp_data = self._forward_upstream_tcp(packet, host, port)
                 if tcp_data:
                     return clamp_dns_ttl(tcp_data, max_ttl=30)
             if data:
                 return clamp_dns_ttl(data, max_ttl=30)
-            tcp_data = self._forward_upstream_tcp(packet, host, port)
+        # Mọi upstream đều im lặng qua UDP -> có thể mạng chặn UDP/53, thử TCP
+        for host, port in upstreams:
+            tcp_data = self._forward_upstream_tcp(packet, host, port, timeout=1.0)
             if tcp_data:
                 return clamp_dns_ttl(tcp_data, max_ttl=30)
         return None

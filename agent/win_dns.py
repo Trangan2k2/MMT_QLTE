@@ -68,7 +68,7 @@ class WindowsDNSManager:
 
     def _run_action(self, action: str, enable_ipv6: bool = False) -> Any:
         cmd = self._build_command(action, enable_ipv6=enable_ipv6)
-        res = self._runner(cmd, check=False, capture_output=True, text=True)
+        res = self._runner(cmd, check=False, capture_output=True, text=True, errors="replace")
         rc = getattr(res, "returncode", 0)
         if isinstance(rc, int) and rc != 0:
             stderr = getattr(res, "stderr", "") or ""
@@ -185,6 +185,45 @@ class WindowsDNSManager:
         return seen
 
     @staticmethod
+    def _unfiltered_interfaces() -> set[str]:
+        """GUID các card IPv4 có địa chỉ nhưng DNS chưa trỏ về proxy cục bộ (đọc Registry, không cần PowerShell)."""
+        import winreg
+
+        base = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+        out: set[str] = set()
+
+        def _val(key, name):
+            try:
+                return winreg.QueryValueEx(key, name)[0]
+            except OSError:
+                return ""
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                guid = winreg.EnumKey(root, i)
+                with winreg.OpenKey(root, guid) as k:
+                    static_ips = _val(k, "IPAddress") or []
+                    ips = [_val(k, "DhcpIPAddress"), *(static_ips if isinstance(static_ips, list) else [static_ips])]
+                    has_ip = any(x and x != "0.0.0.0" for x in ips)
+                    first_dns = str(_val(k, "NameServer") or "").replace(",", " ").split()[:1]
+                    if has_ip and first_dns != ["127.0.0.1"]:
+                        out.add(guid)
+        return out
+
+    def network_snapshot(self) -> tuple[frozenset, frozenset] | None:
+        """(card chưa lọc, card đang Up); None khi mọi card đã được lọc hoặc không đọc được."""
+        if not self._is_windows():
+            return None
+        try:
+            import psutil
+
+            unfiltered = frozenset(self._unfiltered_interfaces())
+            up = frozenset(n for n, st in psutil.net_if_stats().items() if st.isup)
+            return (unfiltered, up) if unfiltered else None
+        except Exception:
+            return None
+
+    @staticmethod
     def _strip_ogk_hosts_block(text: str) -> str:
         lines = text.splitlines()
         out: list[str] = []
@@ -208,7 +247,7 @@ class WindowsDNSManager:
         if not self._is_windows():
             return False
         try:
-            existing = self.hosts_path.read_text(encoding="utf-8", errors="ignore") if self.hosts_path.exists() else ""
+            existing = self.hosts_path.read_text(encoding="latin-1") if self.hosts_path.exists() else ""
             clean = self._strip_ogk_hosts_block(existing)
             entries: list[str] = []
             seen: set[str] = set()
@@ -226,7 +265,7 @@ class WindowsDNSManager:
             else:
                 new_text = clean
             if new_text != existing:
-                self.hosts_path.write_text(new_text, encoding="utf-8")
+                self.hosts_path.write_text(new_text, encoding="latin-1")
                 self.flush_cache()
             return True
         except Exception:
@@ -239,11 +278,11 @@ class WindowsDNSManager:
         try:
             if not self.hosts_path.exists():
                 return False
-            existing = self.hosts_path.read_text(encoding="utf-8", errors="ignore")
+            existing = self.hosts_path.read_text(encoding="latin-1")
             if _HOSTS_BEGIN not in existing:
                 return False
             clean = self._strip_ogk_hosts_block(existing)
-            self.hosts_path.write_text(clean, encoding="utf-8")
+            self.hosts_path.write_text(clean, encoding="latin-1")
             self.flush_cache()
             return True
         except Exception:
