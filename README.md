@@ -271,6 +271,8 @@ uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-certfile certs/server.pem 
 python -m agent.start --server https://192.168.1.10:8443 --ca-file ca.pem
 ```
 
+CA chỉ được ghim cho đúng máy chủ đó. Khi chuyển sang địa chỉ công khai (`host_public.sh`), agent dùng kho CA công khai như bình thường.
+
 ### 6.6. Tài khoản quản trị
 
 `python scripts/create_admin.py admin@example.com` tạo tài khoản vai trò `admin`. Vai trò này xem số liệu vận hành và mở khóa tài khoản tại `/admin`, không xem được dữ liệu của trẻ.
@@ -296,7 +298,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **123/123 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **140/140 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 

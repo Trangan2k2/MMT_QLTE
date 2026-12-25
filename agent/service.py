@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import certifi
 import httpx
+import psutil
 
 from .app_controller import AppController
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
@@ -61,6 +62,19 @@ def lock_os_screen(platform: str | None = None, lock_fn=None) -> bool:
     return False
 
 
+def local_today(tz: dt.tzinfo | None) -> dt.date:
+    """Ngày theo múi giờ gia đình, nên đổi múi giờ Windows không tạo ra ngày mới."""
+    return dt.datetime.now(tz).date()
+
+
+def _peer_pid(client_port: int, server_port: int) -> int | None:
+    """PID của tiến trình đang giữ đầu kia của kết nối IPC."""
+    for c in psutil.net_connections(kind="tcp4"):
+        if c.laddr and c.raddr and c.laddr.port == client_port and c.raddr.port == server_port:
+            return c.pid
+    return None
+
+
 class AgentRunner:
     def __init__(
         self,
@@ -95,12 +109,15 @@ class AgentRunner:
         self._clock_drifted = False
         self._server_time_synced = False
 
-        today_iso = dt.date.today().isoformat()
+        saved_tz = self.store.get_kv("tz_hours")
+        tz = dt.timezone(dt.timedelta(hours=float(saved_tz))) if saved_tz else None
+        today_iso = local_today(tz).isoformat()
         self._stash_foreign_day(today_iso)
         dstate = self.store.load_daily_state(today_iso)
         self.tracker = ScreenTimeTracker(initial_used_sec=dstate["used_sec"], idle_fn=self._idle_seconds)
-        if saved_tz := self.store.get_kv("tz_hours"):
-            self.tracker.tz = dt.timezone(dt.timedelta(hours=float(saved_tz)))
+        self.tracker.tz = tz
+        self.tracker.current_day = dt.date.fromisoformat(today_iso)
+        self.store.utc_now = self.tracker.now_utc_iso
         self.apps = AppController(initial_group_sec=dstate["group_sec"])
         self.locked = bool(dstate["locked"])
         self._locked_by_quota = bool(dstate["locked_by_quota"])
@@ -110,6 +127,13 @@ class AgentRunner:
 
         self.ipc_token = self.store.get_kv("ipc_token") or secrets.token_hex(16)
         self.store.set_kv("ipc_token", self.ipc_token)
+        # /shutdown cần thêm khóa này: chỉ nằm trong agent.db nên tài khoản trẻ không đọc được
+        self.admin_token = self.store.get_kv("admin_token") or secrets.token_hex(16)
+        self.store.set_kv("admin_token", self.admin_token)
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        # Giao diện do service mở (PID, giờ tạo); lưu lại để service khởi động lại vẫn nhận ra giao diện đang chạy
+        self._tray_procs: list[list[float]] = json.loads(self.store.get_kv("tray_procs") or "[]")
         # Tệp riêng để giao diện của trẻ đọc được khóa IPC mà không cần quyền đọc agent.db
         (self.data_dir / "ipc.token").write_text(self.ipc_token, encoding="ascii")
         harden_data_dir(self.data_dir)
@@ -148,8 +172,39 @@ class AgentRunner:
     def _stash_foreign_day(self, today_iso: str):
         """Giữ lại bộ đếm của ngày khác: nếu ngày hiện tại chỉ là do chỉnh đồng hồ thì sẽ khôi phục sau."""
         raw = self.store.get_kv("daily_state")
-        if raw and json.loads(raw).get("date") != today_iso:
-            self.store.set_kv("prev_daily_state", raw)
+        cur = json.loads(raw) if raw else {}
+        if not cur.get("date") or cur["date"] == today_iso:
+            return
+        stash = self._load_stash()
+        stash[cur["date"]] = cur
+        back = stash.pop(today_iso, None)   # đồng hồ được chỉnh về ngày đã có bộ đếm: dùng tiếp ngay, không cần mạng
+        self.store.set_kv("prev_daily_state", json.dumps(stash, ensure_ascii=False))
+        self.store.set_kv("daily_state", json.dumps(back, ensure_ascii=False) if back else "")
+
+    def _load_stash(self) -> dict[str, dict]:
+        """Bộ đếm theo từng ngày {ngày: trạng thái}; bản cũ chỉ lưu đúng một trạng thái."""
+        raw = self.store.get_kv("prev_daily_state")
+        data = json.loads(raw) if raw else {}
+        return {data["date"]: data} if "date" in data else data
+
+    def _merge_stash(self, real_day: dt.date):
+        """Đã biết ngày thật: cộng lại bộ đếm của hôm nay và thời gian đã dùng dưới các ngày giả."""
+        real, last_sync = real_day.isoformat(), self.store.get_kv("last_sync_day")
+        for day, st in self._load_stash().items():
+            if day < real and not (last_sync and day < last_sync):
+                continue   # ngày trước đó có thật, không tính vào hôm nay
+            self.tracker.used_today_sec += float(st.get("used_sec", 0.0))
+            for g, sec in (st.get("group_sec") or {}).items():
+                self.apps.group_used_sec[g] = self.apps.group_used_sec.get(g, 0.0) + float(sec)
+            if day == real:
+                self.extra_min += int(st.get("extra_min", 0))
+                self.tracker.current_day = real_day
+                if st.get("locked"):
+                    self.locked = True
+                    self._locked_by_quota = bool(st.get("locked_by_quota"))
+                    self._locked_by_schedule = bool(st.get("locked_by_schedule"))
+        self.store.set_kv("prev_daily_state", "")
+        self.store.set_kv("last_sync_day", real)
 
     def _sync_clock(self, server_time: str, tz_hours=None):
         """Neo đồng hồ theo máy chủ và khôi phục bộ đếm nếu ngày đang dùng là ngày giả."""
@@ -166,30 +221,17 @@ class AgentRunner:
         self._server_time_synced = True
         with self._state_lock:
             real_day = self.tracker.now_local().date()
-            raw = self.store.get_kv("prev_daily_state")
-            prev = json.loads(raw) if raw else {}
-            if prev.get("date") == real_day.isoformat() and real_day != self.tracker.current_day:
-                self.tracker.used_today_sec += float(prev.get("used_sec", 0.0))
-                self.extra_min += int(prev.get("extra_min", 0))
-                for g, sec in (prev.get("group_sec") or {}).items():
-                    self.apps.group_used_sec[g] = self.apps.group_used_sec.get(g, 0.0) + float(sec)
-                if prev.get("locked"):
-                    self.locked, self._locked_by_quota = True, bool(prev.get("locked_by_quota"))
+            self._merge_stash(real_day)
+            if real_day < self.tracker.current_day:
                 self.tracker.current_day = real_day
-            elif real_day < self.tracker.current_day:
-                self.tracker.current_day = real_day
-            if raw:
-                self.store.set_kv("prev_daily_state", "")
             self._persist_daily_state()
 
     def _tray_alive(self) -> bool:
         return self._tray_mono is not None and time.monotonic() - self._tray_mono <= TRAY_ALIVE_SEC
 
     def _idle_seconds(self) -> float:
-        if self._tray_alive():
-            return self._tray_idle_sec
-        if self.require_tray:
-            return float("inf")   # chưa có phiên người dùng nào báo về thì không tính giờ
+        if self.require_tray:   # service ở phiên 0 không tự đo được; chưa có giao diện nào báo về thì không tính giờ
+            return self._tray_idle_sec if self._tray_alive() else float("inf")
         return float("inf") if windows_session_locked() else windows_idle_seconds()
 
     def _check_tray(self):
@@ -203,13 +245,36 @@ class AgentRunner:
         if self._tray_last_launch is not None and now_m - self._tray_last_launch < TRAY_RELAUNCH_SEC:
             return
         self._tray_last_launch = now_m
-        if self._launch_tray(self.data_dir) == "no_session":
+        launched = self._launch_tray(self.data_dir)
+        if isinstance(launched, int):
+            self._remember_tray(launched)
+        if launched == "no_session":
             self._tray_missing_since = None   # chưa ai đăng nhập thì chưa có gì để hiển thị
             return
         if self._tray_missing_since is None:
             self._tray_missing_since = now_m
         elif now_m - self._tray_missing_since >= TRAY_GIVE_UP_SEC:
             self.stop_for_missing_icon()
+
+    def _remember_tray(self, pid: int):
+        try:
+            self._tray_procs = [*self._tray_procs, [pid, psutil.Process(pid).create_time()]][-8:]
+        except psutil.Error:
+            return   # giao diện vừa mở đã thoát
+        self.store.set_kv("tray_procs", json.dumps(self._tray_procs))
+
+    def _is_own_tray(self, client_port: int) -> bool:
+        """Chỉ tin báo cáo từ giao diện do chính service mở; ipc.token thì tài khoản trẻ cũng đọc được."""
+        try:
+            pid = _peer_pid(client_port, self.bound_ipc_port)
+            if pid is None:
+                return False
+            proc = psutil.Process(pid)
+            # python.exe của .venv trên Windows mở thêm một tiến trình con nên xét cả tiến trình cha
+            seen = [(p.pid, p.create_time()) for p in (proc, *proc.parents())]
+        except psutil.Error:
+            return False
+        return any(pid == t_pid and abs(ct - t_ct) < 1.0 for pid, ct in seen for t_pid, t_ct in self._tray_procs)
 
     def stop_for_missing_icon(self):
         print("[OGK] Không hiển thị được biểu tượng khay — agent tự dừng theo nguyên tắc không có chế độ ẩn.")
@@ -536,8 +601,9 @@ class AgentRunner:
                 ln = int(self.headers.get("Content-Length", "0"))
                 data = json.loads(self.rfile.read(ln) or b"{}")
                 if self.path == "/tray":
-                    runner._tray_idle_sec = float("inf") if data.get("session_locked") else float(data.get("idle_sec", 0.0))
-                    runner._tray_mono = time.monotonic() if data.get("icon_visible") else None
+                    if runner.require_tray and runner._is_own_tray(self.client_address[1]):
+                        runner._tray_idle_sec = float("inf") if data.get("session_locked") else float(data.get("idle_sec", 0.0))
+                        runner._tray_mono = time.monotonic() if data.get("icon_visible") else None
                     self.send_response(204)
                     self.end_headers()
                 elif self.path == "/request":
@@ -555,6 +621,10 @@ class AgentRunner:
                         payload["error"] = err
                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
                 elif self.path == "/shutdown":
+                    if not secrets.compare_digest(self.headers.get("X-Admin-Token", ""), runner.admin_token):
+                        self.send_response(403)
+                        self.end_headers()
+                        return
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
@@ -822,8 +892,8 @@ class AgentRunner:
                         for ack_id in acks_snapshot:
                             if ack_id in self.pending_acks:
                                 self.pending_acks.remove(ack_id)
-                        self.store.touch_policy()
                         self._sync_clock(hb.get("server_time", ""), hb.get("tz_hours"))
+                        self.store.touch_policy()   # sau khi neo đồng hồ, để mốc ghi theo giờ máy chủ
                         if hb.get("latest_policy_version", 0) > self.policy.get("version", 0):
                             self.sync_policy_now()
                         for cmd in hb.get("commands", []):
@@ -837,6 +907,13 @@ class AgentRunner:
             self._restore_dns_safe()
 
     def stop(self):
+        with self._stop_lock:   # /shutdown và vỏ service có thể cùng gọi
+            if self._stopped:
+                return
+            self._stopped = True
+            self._stop_once()
+
+    def _stop_once(self):
         self.stop_event.set()
         self.apps.flush_running_apps(self._on_app_stop, force=True)
         self._persist_daily_state()

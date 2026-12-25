@@ -37,17 +37,39 @@ def verify_policy_signature(policy_body: dict, sig_b64: str, pubkey_b64: str) ->
         return False
 
 
-def is_offline_policy_expired(cached_at_iso: str | None, max_days: int = OFFLINE_EXPIRE_DAYS) -> bool:
+def is_offline_policy_expired(
+    cached_at_iso: str | None, max_days: int = OFFLINE_EXPIRE_DAYS, now_iso: str | None = None
+) -> bool:
+    """`now_iso` là giờ UTC của đồng hồ tin cậy; bỏ trống thì dùng giờ hệ thống."""
     if not cached_at_iso:
         return True
     try:
         cached = dt.datetime.fromisoformat(cached_at_iso.replace("Z", ""))
-        return (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - cached) > dt.timedelta(days=max_days)
+        now = dt.datetime.fromisoformat(now_iso) if now_iso else dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+        return (now - cached) > dt.timedelta(days=max_days)
     except ValueError:
         return True
 
 
 CA_PIN_NAME = "server_ca.pem"
+CA_PIN_HOST_KEY = "ca_pin_host"
+
+
+def url_host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def pinned_ca_for(server_url: str, store: LocalStore):
+    """Tệp CA đã ghim nếu nó thuộc về đúng máy chủ này; địa chỉ khác (ví dụ ts.net) dùng kho CA công khai."""
+    ca_file = store.db_path.parent / CA_PIN_NAME
+    if not server_url.startswith("https://") or not ca_file.exists():
+        return None
+    pin_host = store.get_kv(CA_PIN_HOST_KEY)
+    if not pin_host:   # bản cũ chưa ghi tên máy chủ: CA thuộc về máy chủ https đang ghép đôi
+        saved = store.get_kv("server_url")
+        pin_host = url_host(saved if saved.startswith("https://") else server_url)
+        store.set_kv(CA_PIN_HOST_KEY, pin_host)
+    return ca_file if pin_host == url_host(server_url) else None
 
 
 def pinned_ssl_context(ca_file) -> ssl.SSLContext:
@@ -62,11 +84,10 @@ class AgentNetClient:
     def __init__(self, server_url: str, store: LocalStore, verify_tls: bool | ssl.SSLContext = True):
         self.server_url = server_url.rstrip("/")
         self.store = store
-        ca_file = store.db_path.parent / CA_PIN_NAME
-        if verify_tls is True and self.server_url.startswith("https://") and ca_file.exists():
+        if verify_tls is True and (ca_file := pinned_ca_for(self.server_url, store)):
             verify_tls = pinned_ssl_context(ca_file)
         self.verify_tls = verify_tls
-        host = (urlparse(self.server_url).hostname or "").lower()
+        host = self.server_host
         is_local = host in ("127.0.0.1", "localhost", "::1")
         self.client = httpx.Client(
             base_url=self.server_url,
@@ -79,7 +100,7 @@ class AgentNetClient:
 
     @property
     def server_host(self) -> str:
-        return (urlparse(self.server_url).hostname or "").lower()
+        return url_host(self.server_url)
 
     def _headers(self) -> dict[str, str]:
         tok = self.store.get_kv("access_token")
@@ -270,6 +291,6 @@ class AgentNetClient:
         pol, _sig, cached_at = self.store.load_policy()
         if not pol:
             return None, "no_policy"
-        if is_offline_policy_expired(cached_at):
+        if is_offline_policy_expired(cached_at, now_iso=self.store.utc_now()):
             return (None, "expired_fail_open") if FAIL_MODE_ON_EXPIRE == "fail-open" else (pol, "expired_fail_closed")
         return pol, "ok"
