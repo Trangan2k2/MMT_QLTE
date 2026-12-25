@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
+cd "$(dirname "$0")"
+
 # 1. Cập nhật code mới nhất (nếu đang ở trong repo Git)
 if [ -d ".git" ]; then
     echo ">>> Đang cập nhật code mới..."
@@ -34,6 +36,13 @@ echo ">>> Đang cài đặt dependencies từ agent/requirements.txt..."
 python -m pip install --upgrade pip
 pip install -r agent/requirements.txt
 
-# 5. Khởi chạy Agent
+# 5. Reset sạch database cục bộ của Agent như mới mỗi lần chạy (giữ lại dns_backup.json để không hỏng rollback DNS)
+echo ">>> Đang xóa dữ liệu Agent cũ (agent_data & ProgramData/OpenGuardKids/agent.db*)..."
+rm -rf ./agent_data
+if [ -d "/c/ProgramData/OpenGuardKids" ]; then
+    rm -f /c/ProgramData/OpenGuardKids/agent.db /c/ProgramData/OpenGuardKids/agent.db-wal /c/ProgramData/OpenGuardKids/agent.db-shm
+fi
+
+# 6. Khởi chạy Agent (luôn hỏi lại mã ghép đôi 8 ký tự mới)
 echo ">>> Đang khởi chạy Agent..."
-python -m agent.start
+python -m agent.start --re-enroll "$@"
