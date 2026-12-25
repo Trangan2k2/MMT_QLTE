@@ -138,7 +138,7 @@ def test_device_app_domain_management_and_safe_csv():
 
     # Quản lý danh sách tên miền exempt & custom_block
     assert c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "111.gov.vn"}).status_code == 422
-    assert c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "https://bad.com/path"}).status_code == 422
+    assert c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "https://khong hop le/path"}).status_code == 422
     c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "custom_block", "domain": "example-game.com"})
     c.post(f"/children/{cid}/web/domains/add", data={"csrf": t, "list_type": "exempt", "domain": "study-portal.vn"})
     pol = c.get("/api/device/policy", headers=h1).json()["policy"]

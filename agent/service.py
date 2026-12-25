@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import certifi
 import httpx
 
 from .app_controller import AppController
@@ -39,6 +40,13 @@ class _ReusableHTTPServer(ThreadingHTTPServer):
 def _ws_header_kwarg(connect_fn) -> str:
     params = inspect.signature(connect_fn).parameters
     return "additional_headers" if "additional_headers" in params else "extra_headers"
+
+
+def _is_ws_auth_error(exc: Exception) -> bool:
+    """Chỉ lỗi xác thực mới cần xoay token; rớt mạng thông thường thì giữ nguyên token đang dùng."""
+    status = getattr(getattr(exc, "response", None), "status_code", None) or getattr(exc, "status_code", None)
+    code = getattr(getattr(exc, "rcvd", None), "code", None)
+    return status in (401, 403) or code == 4401
 
 
 def lock_os_screen(platform: str | None = None, lock_fn=None) -> bool:
@@ -95,7 +103,7 @@ class AgentRunner:
         self.apps = AppController(initial_group_sec=dstate["group_sec"])
         self.locked = bool(dstate["locked"])
         self._locked_by_quota = bool(dstate["locked_by_quota"])
-        self._locked_by_schedule = False
+        self._locked_by_schedule = bool(dstate["locked_by_schedule"])
         self._schedule_override_slot: tuple[str, int] | None = None
         self.extra_min = int(dstate["extra_min"])
 
@@ -116,12 +124,17 @@ class AgentRunner:
             on_event=self._on_dns_event,
             get_runtime_state=self._dns_runtime_state,
             listen_port=dns_port,
+            always_allow_hosts={self.net.server_host},
         )
         self.ipc_port = ipc_port
         self._ipc_srv: ThreadingHTTPServer | None = None
         self.manage_dns = manage_dns
         self.dns_manager = dns_manager if dns_manager is not None else WindowsDNSManager()
         self._dns_system_enabled = False
+        self.hosts_fallback = hosts_fallback
+        self._hosts_limit_active: bool | None = None
+        self._last_net_snapshot = None
+        self._server_drift_reported = False
         self.dns_error = ""
         self._urgent_event_flush = threading.Event()
         self._win_ctrl_handler_ref = None
@@ -215,6 +228,7 @@ class AgentRunner:
             locked=self.locked,
             locked_by_quota=self._locked_by_quota,
             group_sec=self.apps.group_used_sec,
+            locked_by_schedule=self._locked_by_schedule,
         )
 
     def _base_daily_limit_min(self, now_local: dt.datetime | None = None) -> int:
@@ -259,12 +273,17 @@ class AgentRunner:
                 self._persist_daily_state()
             return self.locked
 
+    def _schedule_open(self, now_local: dt.datetime) -> bool:
+        """Trong lịch tuần, hoặc phụ huynh vừa bấm «Mở khóa» cho đúng khung 30 phút này."""
+        slot = (now_local.date().isoformat(), now_local.hour * 2 + (now_local.minute // 30))
+        return self._schedule_override_slot == slot or self.apps.slot_allowed(self.policy, now_local)
+
     def _dns_runtime_state(self) -> dict:
         now_local = self.tracker.now_local()
         base = self._base_daily_limit_min(now_local)
         tot_sec = max(0, (base + self.extra_min) * 60)
         daily_exhausted = base > 0 and int(self.tracker.used_today_sec) >= tot_sec
-        fun_blocked = not self.apps.slot_allowed(self.policy, now_local)
+        fun_blocked = not self._schedule_open(now_local)
         fun_grp = self.policy.get("groups", {}).get("fun")
         if fun_grp and not fun_blocked:
             hm = now_local.strftime("%H:%M")
@@ -282,7 +301,17 @@ class AgentRunner:
         }
 
     def _sync_hosts_blocklist(self):
-        if not self.manage_dns:
+        """Tệp hosts chỉ là dự phòng khi DNS proxy KHÔNG điều khiển được DNS hệ thống.
+
+        Windows tra hosts trước DNS, nên nếu ghi cả hai thì proxy không thấy truy vấn: mất thông báo lý do chặn,
+        báo cáo đếm thiếu, và trang vẫn bị chặn sau khi phụ huynh đã cộng giờ.
+        """
+        if not (self.manage_dns or self.hosts_fallback):
+            return
+        if self._dns_system_enabled:
+            clear_fn = getattr(self.dns_manager, "clear_hosts", None)
+            if callable(clear_fn):
+                clear_fn()
             return
         sync_fn = getattr(self.dns_manager, "sync_hosts", None)
         if callable(sync_fn):
@@ -292,6 +321,50 @@ class AgentRunner:
                 sync_fn(blocked)
             except Exception:
                 pass
+
+    def _refresh_hosts_if_limit_changed(self):
+        if self._dns_system_enabled or not (self.manage_dns or self.hosts_fallback):
+            return
+        st = self._dns_runtime_state()
+        active = bool(st["daily_exhausted"] or st["fun_blocked"])
+        if active != self._hosts_limit_active:
+            self._hosts_limit_active = active
+            self._sync_hosts_blocklist()
+
+    def _apply_system_dns(self):
+        """Trỏ DNS Windows về proxy và nạp lại DNS gốc làm upstream."""
+        try:
+            if getattr(self.dns, "ipv6_active", False):
+                try:
+                    self.dns_manager.enable(enable_ipv6=True)
+                except TypeError:
+                    self.dns_manager.enable()
+            else:
+                self.dns_manager.enable()
+            self._dns_system_enabled = True
+            self.dns_error = ""
+            get_up = getattr(self.dns_manager, "get_saved_upstreams", None)
+            if callable(get_up):
+                saved_upstreams = get_up()
+                if isinstance(saved_upstreams, list) and saved_upstreams:
+                    self.dns.set_upstream_servers(saved_upstreams)
+        except Exception as e:
+            self._dns_system_enabled = False
+            self.dns_error = str(e)
+            print(f"[DNS] Không thể bật DNS hệ thống: {e}")
+        self._sync_hosts_blocklist()
+
+    def _reapply_dns_if_network_changed(self):
+        """Card mạng mới (cắm dây LAN, USB tethering...) chưa trỏ về proxy thì áp lại DNS."""
+        snap_fn = getattr(self.dns_manager, "network_snapshot", None)
+        snap = snap_fn() if callable(snap_fn) else None
+        if not isinstance(snap, tuple):
+            self._last_net_snapshot = None
+            return
+        if snap != self._last_net_snapshot:   # chỉ thử lại khi tình trạng mạng thay đổi, tránh gọi PowerShell liên tục
+            self._last_net_snapshot = snap
+            print("[DNS] Phát hiện card mạng chưa được lọc — đang áp lại DNS.")
+            self._apply_system_dns()
 
     def _flush_os_dns_cache(self):
         if not self.manage_dns:
@@ -596,12 +669,15 @@ class AgentRunner:
                                 await ws.send(json.dumps({"ack": msg["cmd_id"]}))
                 except Exception as e:
                     print(f"[WS] Mất kết nối ({type(e).__name__}: {e}), thử lại sau 3s...")
-                    self.net.refresh_access_token()
+                    if _is_ws_auth_error(e):
+                        self.net.refresh_access_token(stale_token=tok)
                     await asyncio.sleep(3)
 
         asyncio.run(run_ws())
 
     def _restore_dns_safe(self):
+        if self.hosts_fallback:
+            self.dns_manager.clear_hosts()
         if not self.manage_dns:
             return
         try:
@@ -650,27 +726,12 @@ class AgentRunner:
                 self.dns_error = f"Không bind được cổng DNS {self.dns.listen_port}: {e}"
                 print(f"[DNS] {self.dns_error}")
             if self.manage_dns and dns_started:
-                try:
-                    if getattr(self.dns, "ipv6_active", False):
-                        try:
-                            self.dns_manager.enable(enable_ipv6=True)
-                        except TypeError:
-                            self.dns_manager.enable()
-                    else:
-                        self.dns_manager.enable()
-                    self._dns_system_enabled = True
-                    self._sync_hosts_blocklist()
-                    get_up = getattr(self.dns_manager, "get_saved_upstreams", None)
-                    if callable(get_up):
-                        saved_upstreams = get_up()
-                        if isinstance(saved_upstreams, list) and saved_upstreams:
-                            self.dns.set_upstream_servers(saved_upstreams)
-                except RuntimeError as e:
-                    self._dns_system_enabled = False
-                    self.dns_error = str(e)
-                    print(f"[DNS] Không thể bật DNS hệ thống: {e}")
+                self._apply_system_dns()
+            elif self.manage_dns or self.hosts_fallback:
+                self._sync_hosts_blocklist()
             threading.Thread(target=self._ws_thread, daemon=True).start()
 
+            last_net_check = time.monotonic()
             last_hb = time.monotonic() - 60.0  # Gửi heartbeat ngay vòng lặp đầu tiên
             last_persist = time.monotonic()
             last_urgent_flush = time.monotonic() - 10.0
@@ -707,6 +768,9 @@ class AgentRunner:
                     **self.policy,
                     "daily_limit_min": eff_lim,
                 }
+                if self._schedule_open(now_local):
+                    eff_policy["schedule_matrix"] = None
+                self._refresh_hosts_if_limit_changed()
                 daily_exhausted = base_lim > 0 and self.tracker.used_today_sec >= eff_lim * 60
                 def _on_app_block(app, reason):
                     self.store.enqueue_event(
@@ -726,6 +790,9 @@ class AgentRunner:
                 )
 
                 now_m = time.monotonic()
+                if self.manage_dns and dns_started and now_m - last_net_check >= 15.0:
+                    last_net_check = now_m
+                    self._reapply_dns_if_network_changed()
                 if now_m - last_persist >= 10.0:
                     last_persist = now_m
                     self._persist_daily_state()

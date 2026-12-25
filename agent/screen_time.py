@@ -116,7 +116,7 @@ class ScreenTimeTracker:
                 if self._grace_started_mono is None:
                     self._grace_started_mono = now_m
                     events.append(("quota_warning", "grace_60s"))
-                elif (now_m - self._grace_started_mono) >= self.grace_period_sec:
+                elif not locked and (now_m - self._grace_started_mono) >= self.grace_period_sec:
                     events.append(("locked", "daily_limit"))
             else:
                 self._grace_started_mono = None

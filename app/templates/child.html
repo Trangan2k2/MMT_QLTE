@@ -180,7 +180,7 @@
 {% for k, label in WEB_CATS %}<div class="row"><b class="grow">{{ label }}</b>
  <div class="seg" role="radiogroup" aria-label="{{ label }}">{% for v, l in [("block","Chặn"),("limit","Hạn chế"),("allow","Cho phép")] %}<label class="{{ v }}"><input type="radio" name="cat_{{ k }}" value="{{ v }}" {{ 'checked' if pol.web[k] == v }}><span>{{ l }}</span></label>{% endfor %}</div></div>{% endfor %}
 <div class="row"><b class="grow">SafeSearch và YouTube Chế độ hạn chế</b><label><input type="checkbox" name="safesearch" {{ 'checked' if pol.safesearch }} style="width:1.3rem;height:1.3rem"> Bật</label></div>
-<p class="mute small">«Hạn chế» tính vào hạn mức nhóm Giải trí. Khi một trang bị chặn, bé thấy trang giải thích lý do và có nút xin phụ huynh.</p>
+<p class="mute small">«Hạn chế» là chỉ mở trong khung giờ và hạn mức của nhóm {{ pol.groups.fun.name }} (hiện {{ pol.groups.fun.start }}–{{ pol.groups.fun.end }}); ngoài giờ đó trang bị chặn. Khi một trang bị chặn, ứng dụng trên máy bé hiện lý do và nút xin phụ huynh. Tab đang mở sẵn có thể còn chạy đến khi tải lại.</p>
 <button class="btn">Lưu bộ lọc</button></form>
 <div class="grid">
 <div class="card"><h2>Tên miền luôn cho phép (Ngoại lệ)</h2>
@@ -251,6 +251,7 @@
  {% if code %}<p class="code">{{ code }}</p><p class="mute">Nhập mã này trên máy của bé trong 10 phút. Mã chỉ dùng một lần.</p>
  {% else %}<p class="mute">Tạo mã rồi nhập trên máy của bé. Bé sẽ thấy giải thích rõ phần mềm ghi nhận gì trước khi đồng ý.</p>{% endif %}
  </div>
+ <p class="mute small">Địa chỉ Server cần nhập trên máy của bé: <b>{{ server_url }}</b></p>
  <form method="post" action="/children/{{ c.id }}/enroll"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Tạo mã ghép đôi</button></form></div>
 <div class="card"><h2>Nhật ký thay đổi luật</h2><p class="mute small">{{ c.name }} cũng xem được nhật ký này.</p>
 {% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>

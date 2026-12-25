@@ -89,6 +89,7 @@ def second_level_domain(domain: str) -> str:
     parts = [p for p in domain.strip(".").lower().split(".") if p]
     if len(parts) <= 2:
         return ".".join(parts)
-    if parts[-1] == "vn" and parts[-2] in {"com", "edu", "gov", "org", "net"} and len(parts) >= 3:
+    # Đuôi quốc gia 2 tầng (com.vn, co.uk, com.au...): giữ 3 nhãn để không rút gọn thành cả vùng "co.uk"
+    if len(parts[-1]) == 2 and parts[-2] in {"com", "co", "edu", "gov", "org", "net", "ac"}:
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])
