@@ -95,6 +95,29 @@ class WindowsDNSManager:
         self._restored = False
         return True
 
+    def restore_detached(self) -> bool:
+        """Khởi chạy restore DNS ở tiến trình tách biệt để không bị Windows kill dở khi đóng cửa sổ console (X)."""
+        if not self._is_windows():
+            return False
+        self.clear_hosts()
+        if self._restored and not self._active:
+            return False
+        cmd = self._build_command("restore")
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+            ) | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+            self._active = False
+            self._restored = True
+            try:
+                proc.wait(timeout=3.5)
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return self.restore(force=True)
+
     def restore(self, force: bool = False) -> bool:
         """Khôi phục DNS gốc/DHCP một cách idempotent (no-op ngoài Windows)."""
         if not self._is_windows():
@@ -135,6 +158,8 @@ class WindowsDNSManager:
         except Exception:
             return []
         adapters = data.get("adapters") if isinstance(data, dict) else None
+        if isinstance(adapters, dict):
+            adapters = [adapters]
         if not isinstance(adapters, list):
             return []
         seen: list[tuple[str, int]] = []

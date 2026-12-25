@@ -86,6 +86,21 @@ def pin_window_all_virtual_desktops(
         u32 = user32 if user32 is not None else ctypes.windll.user32
         get_long = getattr(u32, "GetWindowLongPtrW", None) or getattr(u32, "GetWindowLongW")
         set_long = getattr(u32, "SetWindowLongPtrW", None) or getattr(u32, "SetWindowLongW")
+        if user32 is None:
+            get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+            get_long.restype = ctypes.c_ssize_t
+            set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            set_long.restype = ctypes.c_ssize_t
+            u32.SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            u32.SetWindowPos.restype = wintypes.BOOL
 
         # Gỡ quan hệ owner để Windows không ép cửa sổ khóa nằm kẹt ở Virtual Desktop của cửa sổ gốc
         set_long(hwnd, GWLP_HWNDPARENT, 0)
@@ -111,6 +126,16 @@ def _get_vdm_ptr():
     if ptr is not None:
         return ptr
     ole32 = ctypes.windll.ole32
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = ctypes.c_long
     ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED
     clsid = _guid_bytes(_CLSID_VDM)
     iid = _guid_bytes(_IID_VDM)

@@ -369,7 +369,7 @@ def main():
                 forwarded.append("--no-elevate")
             if "--data-dir" not in forwarded:
                 forwarded.extend(["--data-dir", str(data_dir.resolve())])
-            params = " ".join(["-m", "agent.start"] + [f'"{a}"' if " " in a else a for a in forwarded])
+            params = " ".join(["-u", "-m", "agent.start"] + [f'"{a}"' if " " in a else a for a in forwarded])
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path.cwd()), 1)
             if rc > 32:
                 return
@@ -487,6 +487,9 @@ def main():
     print(f"[OGK] Đã bật Agent (dns_port={runner.dns.bound_port}, ipc_port={runner.bound_ipc_port}, data_dir={data_dir})", flush=True)
     try:
         TrayApp(ipc_port=runner.bound_ipc_port, data_dir=data_dir).run()
+    except Exception:
+        import traceback
+        traceback.print_exc()
     finally:
         runner.stop()
 

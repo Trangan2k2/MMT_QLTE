@@ -500,7 +500,15 @@ class AgentRunner:
             def _on_ctrl(ctrl_type: int) -> bool:
                 if ctrl_type in (0, 1, 2, 5, 6):  # CTRL_C, BREAK, CLOSE, LOGOFF, SHUTDOWN
                     self.stop_event.set()
-                    self._restore_dns_safe()
+                    if self.manage_dns:
+                        det = getattr(self.dns_manager, "restore_detached", None)
+                        if callable(det):
+                            try:
+                                det()
+                            except Exception:
+                                self._restore_dns_safe()
+                        else:
+                            self._restore_dns_safe()
                 return False
 
             self._win_ctrl_handler_ref = handler_t(_on_ctrl)

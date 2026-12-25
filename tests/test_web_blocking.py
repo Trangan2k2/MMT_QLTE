@@ -269,6 +269,15 @@ def test_windows_dns_manager_upstreams_and_flush(tmp_path):
     assert mgr.flush_cache() is True
     assert calls == [["ipconfig.exe", "/flushdns"]]
 
+    # PowerShell 5.1 ConvertTo-Json xuất "adapters" thành object đơn khi máy chỉ có 1 card mạng
+    single_backup = tmp_path / "dns_backup_single.json"
+    single_backup.write_text(
+        json.dumps({"adapters": {"InterfaceAlias": "Ethernet0", "ServerAddresses": "192.168.100.2"}}),
+        encoding="utf-8",
+    )
+    mgr_single = WindowsDNSManager(backup_path=single_backup, runner=fake_runner, platform="win32", register_atexit=False)
+    assert mgr_single.get_saved_upstreams() == [("192.168.100.2", 53)]
+
     mgr_linux = WindowsDNSManager(backup_path=backup, runner=fake_runner, platform="linux", register_atexit=False)
     assert mgr_linux.flush_cache() is False
 

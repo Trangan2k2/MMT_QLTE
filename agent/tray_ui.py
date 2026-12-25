@@ -220,6 +220,7 @@ class TrayApp:
         self._last_blocked: dict | None = None
         self._lock_win: tk.Toplevel | None = None
         self._lock_maintain_job: str | None = None
+        self._last_lock_respawn: float = 0.0
         self._dialog_open = False
         self._kbd_blocker = KeyboardLockBlocker()
         self._block_popup: tk.Toplevel | None = None
@@ -346,7 +347,7 @@ class TrayApp:
 
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self.alert_frame.pack(fill="x", padx=10, pady=6)
-        self._poll()
+        self.root.after(100, self._poll)
 
     def _set_text(self, widget: tk.Text, content: str):
         widget.config(state="normal")
@@ -480,8 +481,14 @@ class TrayApp:
         if not self._dialog_open:
             try:
                 hwnd = self._lock_win.winfo_id()
-                if sys.platform == "win32" and not is_window_on_current_desktop(hwnd):
-                    # Nếu bé vuốt touchpad chuyển Virtual Desktop -> tạo lại ngay trên desktop hiện tại
+                now_m = time.monotonic()
+                if (
+                    sys.platform == "win32"
+                    and now_m - self._last_lock_respawn >= 2.0
+                    and not is_window_on_current_desktop(hwnd)
+                ):
+                    # Nếu bé vuốt touchpad chuyển Virtual Desktop -> tạo lại trên desktop hiện tại (giới hạn tần suất)
+                    self._last_lock_respawn = now_m
                     self._lock_win.destroy()
                     self._lock_win = None
                     self._lock_maintain_job = None
