@@ -7,14 +7,14 @@ from fastapi import FastAPI, Depends, Request, Form, HTTPException, WebSocket, W
 from fastapi.responses import RedirectResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization as ser
-from .models import (Base, engine, SessionLocal, now, Parent, UserSession, Child, Device,
+from .models import (migrate, SessionLocal, now, Parent, UserSession, Child, Device,
                      EnrollCode, Policy, Ev, Req, Command, Audit)
 
-Base.metadata.create_all(engine)
+migrate()
 TZ = dt.timedelta(hours=int(os.getenv("OGK_TZ_HOURS", "7")))   # múi giờ gia đình
 DAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
 WEB_CATS = [("education", "Giáo dục & học liệu"), ("entertainment", "Giải trí"),
@@ -223,6 +223,10 @@ def parent_of(request: Request, db=Depends(get_db)):
     request.state.csrf = s.csrf
     return db.get(Parent, s.parent_id)
 
+def admin_of(p=Depends(parent_of)):   # vai trò admin: chỉ vận hành hệ thống, không xem được dữ liệu của trẻ
+    if p.role != "admin": raise HTTPException(404)
+    return p
+
 async def verify_csrf(request: Request, p=Depends(parent_of)):
     form = await request.form()
     if not secrets.compare_digest(str(form.get("csrf", "")), request.state.csrf):
@@ -296,9 +300,29 @@ def logout(request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=D
     db.execute(delete(UserSession).where(UserSession.token_hash == sha(request.cookies["ogk_session"]))); db.commit()
     r = RedirectResponse("/login", 303); r.delete_cookie("ogk_session"); return r
 
+# ---------- quản trị hệ thống ----------
+@app.get("/admin")
+def admin_page(request: Request, p=Depends(admin_of), db=Depends(get_db)):
+    count = lambda m: db.scalar(select(func.count()).select_from(m))
+    devs = db.scalars(select(Device).where(Device.revoked == False)).all()  # noqa: E712
+    locked = db.scalars(select(Parent).where(Parent.locked_until > now())).all()
+    return page(request, "admin.html", parent=p, locked=locked, tz=TZ, stats=[
+        ("Tài khoản", count(Parent)), ("Hồ sơ trẻ", count(Child)), ("Thiết bị đang ghép", len(devs)),
+        ("Thiết bị trực tuyến", sum(is_device_online(d) for d in devs)), ("Sự kiện đang lưu", count(Ev)),
+        ("Dòng nhật ký kiểm toán", count(Audit))])
+
+@app.post("/admin/unlock/{pid}")
+def admin_unlock(pid: int, request: Request, p=Depends(admin_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    u = db.get(Parent, pid)
+    if not u: raise HTTPException(404)
+    u.locked_until, u.failed = None, 0
+    audit(db, ip(request), f"admin:{p.id}", "account_unlocked", f"parent:{u.id}"); db.commit()
+    return RedirectResponse("/admin", 303)
+
 # ---------- dashboard phụ huynh ----------
 @app.get("/dashboard")
 def dashboard(request: Request, p=Depends(parent_of), db=Depends(get_db)):
+    if p.role == "admin": return RedirectResponse("/admin", 303)
     kids = db.scalars(select(Child).where(Child.parent_id == p.id)).all()
     if len(kids) == 1: return RedirectResponse(f"/children/{kids[0].id}", 303)
     return page(request, "dashboard.html", kids=kids, parent=p)
@@ -689,7 +713,7 @@ def heartbeat(b: HeartbeatIn, d=Depends(dev_auth), db=Depends(get_db)):
         if c and c.device_id == d.id: c.status = "done"
     cmds = db.scalars(select(Command).where(Command.device_id == d.id, Command.status == "pending")).all()
     v = latest(db, d.child_id).version; db.commit()
-    return {"latest_policy_version": v, "server_time": now().isoformat() + "Z",
+    return {"latest_policy_version": v, "server_time": now().isoformat() + "Z", "tz_hours": TZ.total_seconds() / 3600,
             "commands": [{"cmd_id": c.id, "type": c.type, "minutes": c.minutes} for c in cmds]}
 
 @app.get("/api/device/policy")

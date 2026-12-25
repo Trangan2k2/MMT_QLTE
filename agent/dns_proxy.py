@@ -167,10 +167,9 @@ def build_nxdomain(query: bytes, q_end: int) -> bytes:
 
 
 def build_servfail(query: bytes, q_end: int) -> bytes:
-    """Upstream lỗi tạm thời: SERVFAIL để máy thử lại, không dùng NXDOMAIN (nghĩa là "tên miền không tồn tại")."""
-    resp = bytearray(build_nxdomain(query, q_end))
-    resp[3] = (resp[3] & 0xF0) | 2
-    return bytes(resp)
+    """Máy chủ DNS phía trên không trả lời: báo SERVFAIL (lỗi mạng thật), không lẫn với NXDOMAIN của luật chặn (NT4)."""
+    rd = struct.unpack("!H", query[2:4])[0] & 0x0100
+    return query[:2] + struct.pack("!HHHHH", 0x8000 | rd | 0x0080 | 2, 1, 0, 0, 0) + query[12:q_end]
 
 
 def build_empty_noerror(query: bytes, q_end: int) -> bytes:

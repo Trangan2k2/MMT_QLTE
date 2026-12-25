@@ -11,6 +11,20 @@ def calc_idle_millis_u32(tick_u32: int, last_dw_time_u32: int) -> int:
     return (int(tick_u32) - int(last_dw_time_u32)) & 0xFFFFFFFF
 
 
+def windows_session_locked() -> bool:
+    """True khi màn hình đang khóa (Win+L): không mở được input desktop của phiên người dùng."""
+    if sys.platform != "win32":
+        return False
+    u32 = ctypes.windll.user32
+    u32.OpenInputDesktop.restype = ctypes.c_void_p
+    u32.CloseDesktop.argtypes = [ctypes.c_void_p]
+    hdesk = u32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
+    if not hdesk:
+        return True
+    u32.CloseDesktop(hdesk)
+    return False
+
+
 def windows_idle_seconds() -> float:
     if sys.platform != "win32":
         return 0.0
@@ -47,10 +61,19 @@ class ScreenTimeTracker:
         self._idle = idle_fn
         self._last_mono = self._mono()
         self._last_wall = self._wall()
-        self.current_day: dt.date = dt.datetime.fromtimestamp(self._last_wall).date()
+        # Đồng hồ tin cậy: neo theo giờ máy lúc khởi động rồi chỉ tiến theo monotonic; mỗi heartbeat neo lại theo server
+        self._trusted_epoch = self._last_wall
+        self._trusted_mono = self._last_mono
+        self.tz: dt.tzinfo | None = None   # None = múi giờ hệ thống; server gửi múi giờ gia đình qua heartbeat
+        self.current_day: dt.date = self.now_local().date()
         self.used_today_sec: float = max(0.0, float(initial_used_sec))
         self.warned_marks: set[int] = set()
         self._grace_started_mono: float | None = None
+
+    def now_local(self) -> dt.datetime:
+        """Giờ địa phương theo đồng hồ tin cậy, không bị ảnh hưởng khi trẻ chỉnh đồng hồ hoặc múi giờ Windows."""
+        epoch = self._trusted_epoch + (self._mono() - self._trusted_mono)
+        return dt.datetime.fromtimestamp(epoch, tz=self.tz).replace(tzinfo=None)
 
     def tick(self, locked: bool, daily_limit_min: int, extra_min: int = 0) -> list[tuple[str, str]]:
         """Cập nhật bộ đếm, trả về danh sách sự kiện/cảnh báo phát sinh."""
@@ -67,16 +90,17 @@ class ScreenTimeTracker:
         if anomaly:
             events.append(("clock_anomaly", f"drift_{int(dt_w - dt_m)}s"))
 
-        # Tự reset khi bước sang ngày mới hợp lệ (không bị tua đồng hồ)
-        wall_day = dt.datetime.fromtimestamp(now_w).date()
-        if not anomaly and wall_day > self.current_day:
-            self.current_day = wall_day
+        # Tự reset khi bước sang ngày mới theo đồng hồ tin cậy (tua đồng hồ máy không có tác dụng)
+        trusted_day = self.now_local().date()
+        if trusted_day > self.current_day:
+            self.current_day = trusted_day
             self.used_today_sec = 0.0
             self.warned_marks.clear()
             self._grace_started_mono = None
-            events.append(("day_rollover", wall_day.isoformat()))
+            events.append(("day_rollover", trusted_day.isoformat()))
 
-        if not locked and self._idle() < self.idle_threshold_sec:
+        # Khoảng trống dài hơn ngưỡng nghỉ nghĩa là máy vừa ngủ/ngủ đông, không phải thời gian sử dụng
+        if not locked and dt_m <= self.idle_threshold_sec and self._idle() < self.idle_threshold_sec:
             self.used_today_sec += dt_m
 
         if daily_limit_min > 0:
@@ -86,6 +110,8 @@ class ScreenTimeTracker:
                 if rem_sec <= mark_min * 60 and mark_min not in self.warned_marks:
                     self.warned_marks.add(mark_min)
                     events.append(("quota_warning", f"{mark_min}m"))
+                elif rem_sec > mark_min * 60:
+                    self.warned_marks.discard(mark_min)   # được cộng giờ thì nhắc lại từ đầu
             if rem_sec <= 0:
                 if self._grace_started_mono is None:
                     self._grace_started_mono = now_m
@@ -95,6 +121,18 @@ class ScreenTimeTracker:
             else:
                 self._grace_started_mono = None
         return events
+
+    def sync_server_time(self, server_time_iso: str) -> bool:
+        """Neo đồng hồ tin cậy theo giờ máy chủ. Trả về False nếu chuỗi thời gian không hợp lệ."""
+        try:
+            srv = dt.datetime.fromisoformat(server_time_iso.replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            return False
+        if srv.tzinfo is None:
+            srv = srv.replace(tzinfo=dt.timezone.utc)
+        self._trusted_epoch = srv.timestamp()
+        self._trusted_mono = self._mono()
+        return True
 
     def check_server_drift(self, server_time_iso: str) -> bool:
         try:

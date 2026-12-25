@@ -172,11 +172,11 @@ def test_screen_time_warnings_and_grace_period():
     mono = [0.0]
     wall = [0.0]
     tr = ScreenTimeTracker(grace_period_sec=60, monotonic_fn=lambda: mono[0], wall_fn=lambda: wall[0], idle_fn=lambda: 0.0)
-    mono[0] += 50 * 60; wall[0] += 50 * 60
+    tr.used_today_sec = 50 * 60   # một nhịp thật chỉ dài vài giây nên nạp sẵn số phút đã dùng
     evs1 = tr.tick(locked=False, daily_limit_min=60)
     assert ("quota_warning", "10m") in evs1
 
-    mono[0] += 10 * 60; wall[0] += 10 * 60
+    tr.used_today_sec = 60 * 60
     evs2 = tr.tick(locked=False, daily_limit_min=60)
     assert ("quota_warning", "grace_60s") in evs2
     assert not any(t == "locked" for t, _ in evs2)

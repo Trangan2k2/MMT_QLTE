@@ -13,6 +13,7 @@ Tự động:
 import argparse
 import ctypes
 import os
+import shutil
 from pathlib import Path
 import socket
 import sys
@@ -22,7 +23,7 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .local_store import LocalStore
-from .net_client import AgentNetClient, current_machine_fingerprint
+from .net_client import CA_PIN_NAME, AgentNetClient, current_machine_fingerprint
 from .service import AgentRunner
 from .tray_ui import TrayApp, resolve_ipc_token
 from .win_dns import DEFAULT_BACKUP_PATH, WindowsDNSManager
@@ -348,6 +349,7 @@ def main():
     p.add_argument("--os-lock", action="store_true", help="Khóa luôn phiên Windows (LockWorkStation) khi phụ huynh bấm khóa máy")
     p.add_argument("--no-gui", action="store_true", help="Chỉ chạy console, không mở cửa sổ Tkinter")
     p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
+    p.add_argument("--ca-file", default="", help="Tệp CA của máy chủ (PEM) để ghim chứng chỉ TLS")
     p.add_argument("--re-enroll", action="store_true", help="Xóa phiên ghép đôi cũ để nhập mã 8 ký tự mới")
     args = p.parse_args()
 
@@ -386,7 +388,17 @@ def main():
                 file=sys.stderr,
             )
 
+    if args.tray_only:   # tài khoản trẻ không có quyền ghi thư mục dữ liệu, chỉ mở giao diện
+        if use_gui:
+            TrayApp(ipc_port=args.ipc_port, data_dir=data_dir).run()
+        else:
+            print("[OGK] Không có màn hình để mở giao diện.", file=sys.stderr)
+        return
+
     data_dir.mkdir(parents=True, exist_ok=True)
+    if args.ca_file:
+        shutil.copyfile(args.ca_file, data_dir / CA_PIN_NAME)
+        print(f"[OGK] Đã ghim CA của máy chủ vào {data_dir / CA_PIN_NAME}")
     if args.re_enroll:
         if check_ipc_state(args.ipc_port, data_dir) == "running":
             shutdown_ipc_runner(args.ipc_port, data_dir)
@@ -409,7 +421,7 @@ def main():
             print(f"[OGK] Chưa khôi phục được DNS cũ: {e}", file=sys.stderr)
     enrolled, saved_server = is_enrolled(data_dir)
     server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
-    if enrolled and not args.enroll and not args.tray_only:
+    if enrolled and not args.enroll:
         print(f"[OGK] Đang kiểm tra kết nối tới {server_url}...", flush=True)
         if not verify_enrollment_online(data_dir, server_url):
             print(
@@ -441,7 +453,6 @@ def main():
     ipc_state, status_info = get_ipc_status(args.ipc_port, data_dir)
     if (
         ipc_state == "running"
-        and not args.tray_only
         and _is_admin()
         and args.dns_port in (None, 53)
         and not status_info.get("dns_system_active", False)
@@ -449,7 +460,7 @@ def main():
         print("[OGK] Phát hiện tiến trình Agent cũ chưa bật DNS hệ thống — đang nâng cấp sang chế độ Administrator (cổng 53)...")
         shutdown_ipc_runner(args.ipc_port, data_dir)
         ipc_state, status_info = get_ipc_status(args.ipc_port, data_dir)
-    if ipc_state == "running" or args.tray_only:
+    if ipc_state == "running":
         if not use_gui:
             print("[OGK] Dịch vụ Agent đang chạy sẵn trên cổng IPC.")
             return
@@ -504,7 +515,10 @@ def main():
 
     print(f"[OGK] Đã bật Agent (dns_port={runner.dns.bound_port}, ipc_port={runner.bound_ipc_port}, data_dir={data_dir})", flush=True)
     try:
-        TrayApp(ipc_port=runner.bound_ipc_port, data_dir=data_dir).run()
+        tray = TrayApp(ipc_port=runner.bound_ipc_port, data_dir=data_dir)
+        tray.run()
+        if tray.icon_failed:
+            runner.stop_for_missing_icon()
     except Exception:
         import traceback
         traceback.print_exc()

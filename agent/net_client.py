@@ -4,6 +4,7 @@ import json
 import datetime as dt
 import re
 import socket
+import ssl
 import sys
 import threading
 from urllib.parse import urlparse
@@ -46,10 +47,24 @@ def is_offline_policy_expired(cached_at_iso: str | None, max_days: int = OFFLINE
         return True
 
 
+CA_PIN_NAME = "server_ca.pem"
+
+
+def pinned_ssl_context(ca_file) -> ssl.SSLContext:
+    """TLS 1.2+ và chỉ tin đúng CA đã ghim, bỏ qua kho chứng chỉ của Windows (F5)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_verify_locations(cafile=str(ca_file))
+    return ctx
+
+
 class AgentNetClient:
-    def __init__(self, server_url: str, store: LocalStore, verify_tls: bool | str = True):
+    def __init__(self, server_url: str, store: LocalStore, verify_tls: bool | ssl.SSLContext = True):
         self.server_url = server_url.rstrip("/")
         self.store = store
+        ca_file = store.db_path.parent / CA_PIN_NAME
+        if verify_tls is True and self.server_url.startswith("https://") and ca_file.exists():
+            verify_tls = pinned_ssl_context(ca_file)
         self.verify_tls = verify_tls
         host = (urlparse(self.server_url).hostname or "").lower()
         is_local = host in ("127.0.0.1", "localhost", "::1")
