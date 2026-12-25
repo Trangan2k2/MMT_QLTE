@@ -1,6 +1,7 @@
 import os, datetime as dt
-from sqlalchemy import create_engine, event, ForeignKey, Index, String, Text
+from sqlalchemy import create_engine, event, inspect, text, ForeignKey, Index, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from .crypto import EncryptedText
 
 engine = create_engine(os.getenv("OGK_DB", "sqlite:///ogk.db"), connect_args={"check_same_thread": False})
 
@@ -17,6 +18,7 @@ class Parent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(120), unique=True)
     pw_hash: Mapped[str]
+    role: Mapped[str] = mapped_column(String(10), default="parent", server_default="parent")   # parent | admin
     failed: Mapped[int] = mapped_column(default=0)
     locked_until: Mapped[dt.datetime | None]
 
@@ -31,7 +33,7 @@ class Child(Base):
     __tablename__ = "children"
     id: Mapped[int] = mapped_column(primary_key=True)
     parent_id: Mapped[int] = mapped_column(ForeignKey("parents.id"))
-    name: Mapped[str]
+    name: Mapped[str] = mapped_column(EncryptedText)
     age: Mapped[int] = mapped_column(default=11)
 
 class Device(Base):
@@ -81,7 +83,7 @@ class Req(Base):
     device_id: Mapped[int]
     kind: Mapped[str]
     subject: Mapped[str] = mapped_column(default="")
-    reason: Mapped[str] = mapped_column(default="")
+    reason: Mapped[str] = mapped_column(EncryptedText, default="")
     minutes: Mapped[int] = mapped_column(default=0)
     status: Mapped[str] = mapped_column(default="pending")
     created_at: Mapped[dt.datetime]
@@ -106,3 +108,12 @@ class Audit(Base):
     target: Mapped[str] = mapped_column(index=True)
     old: Mapped[str | None] = mapped_column(Text)
     new: Mapped[str | None] = mapped_column(Text)
+
+
+def migrate():
+    """Tạo bảng còn thiếu và bổ sung cột mới cho CSDL của phiên bản trước."""
+    Base.metadata.create_all(engine)
+    cols = {c["name"] for c in inspect(engine).get_columns("parents")}
+    if "role" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE parents ADD COLUMN role VARCHAR(10) NOT NULL DEFAULT 'parent'"))

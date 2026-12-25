@@ -48,9 +48,9 @@ function Install-OgkService {
     Assert-Administrator
     Push-Location -LiteralPath $AgentDir
     try {
-        & $PythonExe -m agent.service --startup auto install
+        & $PythonExe agent\win_service.py --startup auto install
         if ($LASTEXITCODE -ne 0) {
-            throw "Không thể đăng ký service $ServiceName bằng '$PythonExe -m agent.service --startup auto install' (mã thoát $LASTEXITCODE)."
+            throw "Không thể đăng ký service $ServiceName bằng '$PythonExe agent\win_service.py --startup auto install' (mã thoát $LASTEXITCODE)."
         }
     } finally {
         Pop-Location
@@ -59,9 +59,9 @@ function Install-OgkService {
     & sc.exe config $ServiceName start= auto | Out-Null
     & sc.exe description $ServiceName "Dịch vụ đồng hành và bảo vệ trẻ em OpenGuard Kids" | Out-Null
 
-    # Cấu hình recovery để tự động rollback DNS về DHCP khi service gặp sự cố / crash
+    # Recovery: hai lần đầu tự khởi động lại agent, lần thứ ba trả DNS về cấu hình gốc để máy không mất mạng
     $restoreCmd = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$DnsScript`" -Action restore -DnsAddress $DnsAddress -BackupPath `"$BackupPath`""
-    & sc.exe failure $ServiceName reset= 86400 actions= run/5000/run/10000/run/30000 command= $restoreCmd
+    & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/run/30000 command= $restoreCmd
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "[OGK-SVC] Không thể cấu hình 'sc.exe failure' cho $ServiceName (mã thoát $LASTEXITCODE)."
     }
@@ -70,15 +70,7 @@ function Install-OgkService {
         Write-Warning "[OGK-SVC] Không thể cấu hình 'sc.exe failureflag' cho $ServiceName (mã thoát $LASTEXITCODE)."
     }
 
-    # Đăng ký tự mở giao diện minh bạch Tray UI khi người dùng đăng nhập Windows
-    $runKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-    $trayCmd = "`"$PythonExe`" -m agent.start --tray-only --data-dir `"$env:ProgramData\OpenGuardKids`""
-    try {
-        Set-ItemProperty -Path $runKey -Name "OpenGuardKidsTray" -Value $trayCmd -ErrorAction Stop
-        Write-Host "[OGK-SVC] Đã đăng ký tự khởi động Tray UI (OpenGuardKidsTray)."
-    } catch {
-        Write-Warning "[OGK-SVC] Không thể đăng ký tự khởi động Tray UI: $_"
-    }
+    # Giao diện của trẻ do chính service mở trong phiên đăng nhập (agent/win_session.py), không cần khóa Run
 
     Write-Host "[OGK-SVC] Đã cài đặt service $ServiceName (auto-start + rollback DNS khi crash)."
 }
@@ -110,7 +102,7 @@ function Uninstall-OgkService {
         }
         Push-Location -LiteralPath $AgentDir
         try {
-            & $PythonExe -m agent.service remove
+            & $PythonExe agent\win_service.py remove
         } finally {
             Pop-Location
         }

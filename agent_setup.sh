@@ -40,7 +40,8 @@ pip install -r agent/requirements.txt
 echo ">>> Đang xóa dữ liệu Agent cũ (agent_data & ProgramData/OpenGuardKids/agent.db*)..."
 rm -rf ./agent_data
 if [ -d "/c/ProgramData/OpenGuardKids" ]; then
-    rm -f /c/ProgramData/OpenGuardKids/agent.db /c/ProgramData/OpenGuardKids/agent.db-wal /c/ProgramData/OpenGuardKids/agent.db-shm
+    rm -f /c/ProgramData/OpenGuardKids/agent.db /c/ProgramData/OpenGuardKids/agent.db-wal /c/ProgramData/OpenGuardKids/agent.db-shm 2>/dev/null \
+        || echo "Không có quyền xóa dữ liệu trong ProgramData, --re-enroll bên dưới sẽ xóa phiên cũ sau khi có quyền Administrator."
 fi
 
 # 6. Khởi chạy Agent (luôn hỏi lại mã ghép đôi 8 ký tự mới)

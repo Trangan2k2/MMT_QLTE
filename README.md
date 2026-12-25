@@ -4,6 +4,8 @@ Hệ thống quản lý, đồng hành và bảo vệ trẻ em trên máy tính 
 
 ---
 
+> **Đối chiếu cấu trúc nộp bài của đề:** `/agent` là `agent/` · `/server` là `app/` · `/dashboard` là `app/templates/` · `/tests` là `tests/` · `/docs` là `docs/`.
+
 ## 1. Yêu cầu hệ thống
 
 - **Python 3.11+** (khuyến nghị 3.11 – 3.14) kèm `pip` và `venv`.
@@ -22,7 +24,7 @@ Hệ thống quản lý, đồng hành và bảo vệ trẻ em trên máy tính 
 
 **Trên Linux / macOS (`bash` / `zsh`):**
 ```bash
-git clone git@github.com:Trangan2k2/MMT_QLTE.git
+git clone https://github.com/ntridung/MMT_QLTE.git
 cd MMT_QLTE
 python3 -m venv .venv
 source .venv/bin/activate
@@ -31,7 +33,7 @@ pip install -r requirements.txt -r agent/requirements.txt
 
 **Trên Windows (PowerShell):**
 ```powershell
-git clone git@github.com:Trangan2k2/MMT_QLTE.git
+git clone https://github.com/ntridung/MMT_QLTE.git
 cd MMT_QLTE
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -141,7 +143,8 @@ Một vài cờ tùy chọn khi cần:
 Mở **PowerShell bằng quyền Administrator** tại thư mục dự án (đã kích hoạt `.venv`):
 
 ```powershell
-# Cài đặt service OGKService (auto-start, rollback DNS khi crash & tự mở Tray UI khi đăng nhập Windows)
+# Ghép đôi trước bằng python -m agent.start (quyền Administrator), đóng lại, rồi cài service
+# Service tự khởi động lại khi bị tắt và tự mở giao diện của trẻ khi có người đăng nhập
 .\scripts\ogk_service.ps1 -Action install
 
 # Khởi động / kiểm tra trạng thái / dừng / gỡ cài đặt
@@ -230,6 +233,33 @@ python -m agent.hash_tool --json path/to/game.exe   # Xuất JSON
 python -m agent.hash_tool --pick                    # Mở hộp thoại chọn file .exe
 ```
 
+### 6.5. HTTPS trong mạng LAN và ghim chứng chỉ (không cần Docker)
+
+```bash
+# Trên máy chủ: tạo CA phòng lab và chứng chỉ cho đúng IP của máy chủ
+python scripts/make_lab_cert.py 192.168.1.10 localhost
+# Đặt OGK_SECURE=1 (PowerShell: $env:OGK_SECURE="1") rồi chạy
+uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-certfile certs/server.pem --ssl-keyfile certs/server_key.pem
+
+# Trên máy của trẻ: chép certs/ca.pem sang, agent chỉ chấp nhận máy chủ có chứng chỉ do CA này ký
+python -m agent.start --server https://192.168.1.10:8443 --ca-file ca.pem
+```
+
+### 6.6. Tài khoản quản trị
+
+`python scripts/create_admin.py admin@example.com` tạo tài khoản vai trò `admin`. Vai trò này xem số liệu vận hành và mở khóa tài khoản tại `/admin`, không xem được dữ liệu của trẻ.
+
+### 6.7. Đo số liệu cho phụ lục kỹ thuật
+
+Chạy trên máy của trẻ khi agent đang bật, trong khung 06:00–21:00 vì ngoài giờ nhóm Giải trí bị chặn theo luật mặc định:
+
+```bash
+python scripts/bench.py domains                  # bộ 60 tên miền (tests/data_domains.csv)
+python scripts/bench.py dns --direct 1.1.1.1     # DNS p50/p95, có và không có agent
+python scripts/bench.py resource --seconds 60    # CPU, RAM
+python scripts/bench.py policy --server http://IP:8000 --email phuhuynh@demo.vn --child 1
+```
+
 ---
 
 ## 7. Kiểm thử tự động (Pytest)
@@ -240,7 +270,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **107/107 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
@@ -250,6 +280,7 @@ Kết quả mong đợi: **63/63 PASSED** (bao gồm DNS Proxy nhị phân, `cus
 |---|---|---|
 | `OGK_DB` | `sqlite:///ogk.db` | Chuỗi kết nối SQLite của Server |
 | `OGK_KEY` | `ogk_ed25519.pem` | Đường dẫn khóa riêng Ed25519 ký chính sách |
+| `OGK_DATA_KEY` | *(tự sinh tệp `ogk_data.key`)* | Khóa AES-256 (32 byte, base64) mã hóa tên trẻ và lời nhắn; mất khóa thì không đọc lại được |
 | `OGK_TZ_HOURS` | `7` | Múi giờ gia đình (UTC+7 cho Việt Nam) |
 | `OGK_SECURE` | *(trống)* | Đặt `1` khi chạy sau HTTPS để bật cờ `Secure` cho cookie (và tin `X-Forwarded-For`) |
 | `OGK_TRUST_PROXY` | *(trống)* | Đặt `1` khi chạy sau reverse proxy (như Caddy) để đọc IP client thật từ `X-Forwarded-For` |

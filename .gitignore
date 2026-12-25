@@ -19,3 +19,7 @@ OpenGuardKids/
 build/
 dist/
 *.spec
+
+# Chứng chỉ phòng lab & kết quả đo thô
+certs/
+results/

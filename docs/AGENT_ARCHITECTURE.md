@@ -17,7 +17,7 @@ Endpoint Agent chịu trách nhiệm thực thi chính sách trực tiếp trên
 | Chế độ | Lệnh khởi chạy | Quyền yêu cầu | Đặc điểm sử dụng |
 |---|---|---|---|
 | **1. Hợp nhất 1 lệnh** *(Khuyên dùng khi test/demo)* | `python -m agent.start` | User thường (hoặc Admin / `--elevate` nếu cần lọc web trình duyệt cổng 53) | Tự chọn `data_dir`, hiện hộp thoại ghép đôi lần đầu, tự nhớ `server_url`, chạy `AgentRunner` trên daemon thread và mở `TrayApp` trên main thread. |
-| **2. Dịch vụ Windows chạy ngầm** *(Triển khai thực tế)* | `.\scripts\ogk_service.ps1 -Action install` rồi `start` | **Administrator** (`LocalSystem`) | Đăng ký Windows Service **`OGKService`** tự chạy cùng Windows ở cổng DNS `53`, tự đổi/rollback DNS hệ thống và tự mở `TrayApp` (`--tray-only`) khi trẻ đăng nhập qua khóa Registry `Run`. |
+| **2. Dịch vụ Windows chạy ngầm** *(Triển khai thực tế)* | `.\scripts\ogk_service.ps1 -Action install` rồi `start` | **Administrator** (`LocalSystem`) | Đăng ký Windows Service **`OGKService`** tự chạy cùng Windows ở cổng DNS `53`, tự đổi/rollback DNS hệ thống và tự mở `TrayApp` (`--tray-only`) trong phiên đăng nhập của trẻ (`agent/win_session.py`); vỏ service ở `agent/win_service.py`. |
 | **3. Tách tiến trình CLI** *(Debug từng thành phần)* | `python -m agent.service --console` + `python -m agent.tray_ui` | Tùy cổng DNS (`15353` user thường, `53` Admin) | Tách riêng cửa sổ log của dịch vụ nền và cửa sổ giao diện Tkinter để quan sát gói tin và kiểm thử độc lập. |
 
 ---
@@ -137,7 +137,7 @@ Trong một tiến trình `AgentRunner`, có **4 nhóm luồng chạy song song*
      - Với truy vấn `AAAA` (`qtype = 28`) hoặc `HTTPS` (`qtype = 65`): trả gói **`NOERROR` rỗng (`ANCOUNT = 0`)** bằng `build_empty_noerror()` để trình duyệt không đi vòng qua IPv6/HTTP3 không lọc mà bắt buộc dùng bản ghi IPv4 SafeSearch.
 - **Tích hợp Windows & 3 lớp bảo hiểm Rollback DNS (`scripts/windows_dns.ps1`, `scripts/ogk_service.ps1`)**:
   - Khi chạy với quyền **Administrator** trên cổng `53`: lưu cấu hình DNS IPv4 gốc (phân biệt DHCP vs Static qua Registry `NameServer`) vào `dns_backup.json`, đặt DNS IPv4 = `127.0.0.1` và IPv6 = `::1`, đặt khóa Policy `DnsOverHttpsMode = "off"` cho Chrome/Edge/Brave (kèm cờ `OgkManagedDoh = 1`) để ngăn trình duyệt tự nâng cấp DoH ngầm qua IP, và xóa cache DNS (`Clear-DnsClientCache`).
-  - **3 lớp khôi phục tự động**: (1) `try...finally` trong `AgentRunner.run_forever()` + `stop()`, (2) `atexit` trong `WindowsDNSManager`, và (3) Windows Service Recovery (`sc.exe failure OGKService ...`) tự gọi `windows_dns.ps1 -Action restore` trả về DHCP/DNS gốc và gỡ khóa `OgkManagedDoh` ngay cả khi tiến trình bị kill cứng.
+  - **3 lớp khôi phục tự động**: (1) `try...finally` trong `AgentRunner.run_forever()` + `stop()`, (2) `atexit` trong `WindowsDNSManager`, và (3) Windows Service Recovery (`sc.exe failure OGKService ...`): hai lần đầu khởi động lại agent, lần thứ ba tự gọi `windows_dns.ps1 -Action restore` trả về DHCP/DNS gốc và gỡ khóa `OgkManagedDoh` ngay cả khi tiến trình bị kill cứng.
 
 ### 3.5. Xác thực Chính sách, Kênh Điều khiển Kép & Màn hình Khóa (`net_client.py`, `service.py`, `tray_ui.py`)
 - **Toàn vẹn chính sách**: Mọi bản chính sách tải từ `/api/device/policy` phải qua `verify_policy_signature()` kiểm tra chữ ký **Ed25519** trên chuỗi JSON chuẩn hóa (`sort_keys=True, separators=(",", ":")`) bằng `pubkey` đã ghim lúc ghép đôi trước khi lưu vào `policy_cache`.

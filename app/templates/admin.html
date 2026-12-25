@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Quản trị · Người Bạn Đồng Hành{% endblock %}
+{% block body %}<div class="shell" style="max-width:720px;margin-top:4vh">
+<h1>Quản trị hệ thống</h1>
+<p class="mute">{{ parent.email }} · Vai trò này chỉ xem số liệu vận hành, không xem được dữ liệu của trẻ.</p>
+<div class="card">{% for label, n in stats %}<div class="row"><span class="grow">{{ label }}</span><b>{{ n }}</b></div>{% endfor %}</div>
+<div class="card"><h2>Tài khoản đang bị khóa tạm</h2>
+{% for u in locked %}<form class="row" method="post" action="/admin/unlock/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <span class="grow">{{ u.email }}</span><span class="mute small">đến {{ (u.locked_until + tz).strftime("%H:%M") }}</span><button class="btn ghost">Mở khóa</button></form>
+{% else %}<p class="mute">Không có tài khoản nào.</p>{% endfor %}</div>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Đăng xuất</button></form>
+</div>{% endblock %}

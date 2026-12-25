@@ -1,4 +1,4 @@
-"""Windows Service (LocalSystem) và chế độ --console cho OGK-Agent."""
+"""Lõi OGK-Agent (AgentRunner) và chế độ --console; vỏ Windows Service nằm ở win_service.py."""
 import argparse
 import asyncio
 import ctypes
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -19,8 +20,16 @@ from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .dns_proxy import DNSProxyServer, collect_blocked_domains, make_event_id
 from .local_store import LocalStore
 from .net_client import AgentNetClient
-from .screen_time import ScreenTimeTracker
+from .screen_time import ScreenTimeTracker, windows_idle_seconds, windows_session_locked
+from .win_acl import harden_data_dir
 from .win_dns import WindowsDNSManager
+from .win_session import launch_tray_in_active_session
+
+
+TRAY_ALIVE_SEC = 10.0        # quá thời gian này không có nhịp từ giao diện của trẻ thì coi như mất
+TRAY_RELAUNCH_SEC = 15.0     # chu kỳ service thử mở lại giao diện
+TRAY_GIVE_UP_SEC = 120.0     # không hiện lại được biểu tượng thì agent tự dừng (F5: không có chế độ ẩn)
+DEFAULT_POLICY = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
 
 
 class _ReusableHTTPServer(ThreadingHTTPServer):
@@ -55,6 +64,8 @@ class AgentRunner:
         dns_manager: WindowsDNSManager | None = None,
         os_lock: bool = False,
         os_lock_fn=None,
+        require_tray: bool = False,
+        launch_tray_fn=launch_tray_in_active_session,
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
@@ -65,8 +76,22 @@ class AgentRunner:
                 eff_server = saved_srv
         self.net = AgentNetClient(eff_server, self.store)
 
-        dstate = self.store.load_daily_state(dt.date.today().isoformat())
-        self.tracker = ScreenTimeTracker(initial_used_sec=dstate["used_sec"])
+        # require_tray=True khi chạy dạng Windows Service: thao tác chuột/phím và biểu tượng nằm ở phiên của trẻ
+        self.require_tray = require_tray
+        self._launch_tray = launch_tray_fn
+        self._tray_mono: float | None = None
+        self._tray_idle_sec = 0.0
+        self._tray_missing_since: float | None = None
+        self._tray_last_launch: float | None = None
+        self._clock_drifted = False
+        self._server_time_synced = False
+
+        today_iso = dt.date.today().isoformat()
+        self._stash_foreign_day(today_iso)
+        dstate = self.store.load_daily_state(today_iso)
+        self.tracker = ScreenTimeTracker(initial_used_sec=dstate["used_sec"], idle_fn=self._idle_seconds)
+        if saved_tz := self.store.get_kv("tz_hours"):
+            self.tracker.tz = dt.timezone(dt.timedelta(hours=float(saved_tz)))
         self.apps = AppController(initial_group_sec=dstate["group_sec"])
         self.locked = bool(dstate["locked"])
         self._locked_by_quota = bool(dstate["locked_by_quota"])
@@ -76,12 +101,15 @@ class AgentRunner:
 
         self.ipc_token = self.store.get_kv("ipc_token") or secrets.token_hex(16)
         self.store.set_kv("ipc_token", self.ipc_token)
+        # Tệp riêng để giao diện của trẻ đọc được khóa IPC mà không cần quyền đọc agent.db
+        (self.data_dir / "ipc.token").write_text(self.ipc_token, encoding="ascii")
+        harden_data_dir(self.data_dir)
         self.pending_acks: list[int] = []
         self._applied_cmd_ids: set[int] = set()
         self._alerts: list[dict] = []
         self._alert_seq = 0
         self._state_lock = threading.RLock()
-        self.policy: dict = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
+        self.policy: dict = dict(DEFAULT_POLICY)
         self.stop_event = threading.Event()
         self.dns = DNSProxyServer(
             get_policy=lambda: self.policy,
@@ -104,6 +132,81 @@ class AgentRunner:
     def bound_ipc_port(self) -> int:
         return self._ipc_srv.server_address[1] if self._ipc_srv else self.ipc_port
 
+    def _stash_foreign_day(self, today_iso: str):
+        """Giữ lại bộ đếm của ngày khác: nếu ngày hiện tại chỉ là do chỉnh đồng hồ thì sẽ khôi phục sau."""
+        raw = self.store.get_kv("daily_state")
+        if raw and json.loads(raw).get("date") != today_iso:
+            self.store.set_kv("prev_daily_state", raw)
+
+    def _sync_clock(self, server_time: str, tz_hours=None):
+        """Neo đồng hồ theo máy chủ và khôi phục bộ đếm nếu ngày đang dùng là ngày giả."""
+        if tz_hours is not None:
+            self.store.set_kv("tz_hours", str(tz_hours))
+            self.tracker.tz = dt.timezone(dt.timedelta(hours=float(tz_hours)))
+        drifted = self.tracker.check_server_drift(server_time)
+        if drifted and not self._clock_drifted:   # chỉ ghi một lần cho mỗi lần lệch, không lặp mỗi nhịp tim
+            self.record_alert("clock_anomaly", subject="server_drift")
+            self.store.enqueue_event(make_event_id(), "clock_anomaly", subject="server_drift")
+        self._clock_drifted = drifted
+        if not self.tracker.sync_server_time(server_time):
+            return
+        self._server_time_synced = True
+        with self._state_lock:
+            real_day = self.tracker.now_local().date()
+            raw = self.store.get_kv("prev_daily_state")
+            prev = json.loads(raw) if raw else {}
+            if prev.get("date") == real_day.isoformat() and real_day != self.tracker.current_day:
+                self.tracker.used_today_sec += float(prev.get("used_sec", 0.0))
+                self.extra_min += int(prev.get("extra_min", 0))
+                for g, sec in (prev.get("group_sec") or {}).items():
+                    self.apps.group_used_sec[g] = self.apps.group_used_sec.get(g, 0.0) + float(sec)
+                if prev.get("locked"):
+                    self.locked, self._locked_by_quota = True, bool(prev.get("locked_by_quota"))
+                self.tracker.current_day = real_day
+            elif real_day < self.tracker.current_day:
+                self.tracker.current_day = real_day
+            if raw:
+                self.store.set_kv("prev_daily_state", "")
+            self._persist_daily_state()
+
+    def _tray_alive(self) -> bool:
+        return self._tray_mono is not None and time.monotonic() - self._tray_mono <= TRAY_ALIVE_SEC
+
+    def _idle_seconds(self) -> float:
+        if self._tray_alive():
+            return self._tray_idle_sec
+        if self.require_tray:
+            return float("inf")   # chưa có phiên người dùng nào báo về thì không tính giờ
+        return float("inf") if windows_session_locked() else windows_idle_seconds()
+
+    def _check_tray(self):
+        """Service: giao diện mất thì mở lại; không mở lại được thì ghi sự kiện và tự dừng."""
+        if not self.require_tray:
+            return
+        now_m = time.monotonic()
+        if self._tray_alive():
+            self._tray_missing_since = None
+            return
+        if self._tray_last_launch is not None and now_m - self._tray_last_launch < TRAY_RELAUNCH_SEC:
+            return
+        self._tray_last_launch = now_m
+        if self._launch_tray(self.data_dir) == "no_session":
+            self._tray_missing_since = None   # chưa ai đăng nhập thì chưa có gì để hiển thị
+            return
+        if self._tray_missing_since is None:
+            self._tray_missing_since = now_m
+        elif now_m - self._tray_missing_since >= TRAY_GIVE_UP_SEC:
+            self.stop_for_missing_icon()
+
+    def stop_for_missing_icon(self):
+        print("[OGK] Không hiển thị được biểu tượng khay — agent tự dừng theo nguyên tắc không có chế độ ẩn.")
+        self.store.enqueue_event(make_event_id(), "agent_stopped", subject="no_tray_icon")
+        try:
+            self.net.flush_events()
+        except Exception as e:
+            print(f"[OGK] Chưa gửi được sự kiện dừng, sẽ gửi ở lần chạy sau ({type(e).__name__}).")
+        self.stop_event.set()
+
     def _persist_daily_state(self):
         self.store.save_daily_state(
             day_iso=self.tracker.current_day.isoformat(),
@@ -115,7 +218,7 @@ class AgentRunner:
         )
 
     def _base_daily_limit_min(self, now_local: dt.datetime | None = None) -> int:
-        now_local = now_local or dt.datetime.now()
+        now_local = now_local or self.tracker.now_local()
         key = "weekend_limit_min" if now_local.weekday() >= 5 else "weekday_limit_min"
         return int(self.policy.get(key, self.policy.get("daily_limit_min", 0)))
 
@@ -125,7 +228,7 @@ class AgentRunner:
 
     def enforce_schedule_lock(self, now_local: dt.datetime | None = None) -> bool:
         """Khóa máy ngay (< 5s) khi ngoài khung giờ lịch tuần 7×48; tự mở khi quay lại khung giờ cho phép."""
-        now_local = now_local or dt.datetime.now()
+        now_local = now_local or self.tracker.now_local()
         cur_slot_key = (now_local.date().isoformat(), now_local.hour * 2 + (now_local.minute // 30))
         slot_ok = self.apps.slot_allowed(self.policy, now_local)
         with self._state_lock:
@@ -157,7 +260,7 @@ class AgentRunner:
             return self.locked
 
     def _dns_runtime_state(self) -> dict:
-        now_local = dt.datetime.now()
+        now_local = self.tracker.now_local()
         base = self._base_daily_limit_min(now_local)
         tot_sec = max(0, (base + self.extra_min) * 60)
         daily_exhausted = base > 0 and int(self.tracker.used_today_sec) >= tot_sec
@@ -221,6 +324,14 @@ class AgentRunner:
                 self._flush_os_dns_cache()
             return True
         return False
+
+    def _apply_offline_policy(self):
+        """Mất kết nối: giữ chính sách đã lưu; quá N ngày thì fail-open về mặc định (hoặc giữ nguyên nếu fail-closed)."""
+        pol, status = self.net.get_effective_policy()
+        if status == "expired_fail_open" and self.policy.get("version"):
+            self.policy = dict(DEFAULT_POLICY)
+            self._sync_hosts_blocklist()
+            self._flush_os_dns_cache()
 
     def record_alert(self, kind: str, subject: str = "", detail: str = ""):
         with self._state_lock:
@@ -351,7 +462,12 @@ class AgentRunner:
                     return
                 ln = int(self.headers.get("Content-Length", "0"))
                 data = json.loads(self.rfile.read(ln) or b"{}")
-                if self.path == "/request":
+                if self.path == "/tray":
+                    runner._tray_idle_sec = float("inf") if data.get("session_locked") else float(data.get("idle_sec", 0.0))
+                    runner._tray_mono = time.monotonic() if data.get("icon_visible") else None
+                    self.send_response(204)
+                    self.end_headers()
+                elif self.path == "/request":
                     res, err = runner.net.send_request_with_error(
                         data.get("kind", "more_time"),
                         data.get("reason", ""),
@@ -413,7 +529,7 @@ class AgentRunner:
                 self.locked = False
                 self._locked_by_quota = False
                 self._locked_by_schedule = False
-                now_l = dt.datetime.now()
+                now_l = self.tracker.now_local()
                 if not self.apps.slot_allowed(self.policy, now_l):
                     self._schedule_override_slot = (now_l.date().isoformat(), now_l.hour * 2 + (now_l.minute // 30))
                 print("[CMD] Đã mở khóa máy theo lệnh phụ huynh.")
@@ -456,15 +572,17 @@ class AgentRunner:
         import websockets
 
         async def run_ws():
+            ssl_ctx = self.net.verify_tls if isinstance(self.net.verify_tls, ssl.SSLContext) else None
             ws_url = self.net.server_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws/device"
             hdr_key = _ws_header_kwarg(websockets.connect)
+            tls_kw = {"ssl": ssl_ctx} if ssl_ctx else {}
             while not self.stop_event.is_set():
                 tok = self.store.get_kv("access_token")
                 if not tok:
                     await asyncio.sleep(5)
                     continue
                 try:
-                    async with websockets.connect(ws_url, **{hdr_key: {"Authorization": f"Bearer {tok}"}}) as ws:
+                    async with websockets.connect(ws_url, **{hdr_key: {"Authorization": f"Bearer {tok}"}}, **tls_kw) as ws:
                         print(f"[WS] Đã kết nối realtime tới {ws_url}")
                         while not self.stop_event.is_set():
                             try:
@@ -557,7 +675,8 @@ class AgentRunner:
             last_persist = time.monotonic()
             last_urgent_flush = time.monotonic() - 10.0
             while not self.stop_event.is_set():
-                now_local = dt.datetime.now()
+                now_local = self.tracker.now_local()
+                self._check_tray()
                 self.enforce_schedule_lock(now_local)
                 base_lim = self._base_daily_limit_min(now_local)
                 evs = self.tracker.tick(self.locked, base_lim, self.extra_min)
@@ -633,13 +752,15 @@ class AgentRunner:
                         for ack_id in acks_snapshot:
                             if ack_id in self.pending_acks:
                                 self.pending_acks.remove(ack_id)
-                        if self.tracker.check_server_drift(hb.get("server_time", "")):
-                            self.store.enqueue_event(make_event_id(), "clock_anomaly", subject="server_drift")
+                        self.store.touch_policy()
+                        self._sync_clock(hb.get("server_time", ""), hb.get("tz_hours"))
                         if hb.get("latest_policy_version", 0) > self.policy.get("version", 0):
                             self.sync_policy_now()
                         for cmd in hb.get("commands", []):
                             self._apply_command(cmd)
                         self.net.flush_events()
+                    else:
+                        self._apply_offline_policy()
 
                 time.sleep(2.0)
         finally:
@@ -657,7 +778,7 @@ class AgentRunner:
 
 
 def main():
-    p = argparse.ArgumentParser(description="OGK-Agent (Windows Service / Console)")
+    p = argparse.ArgumentParser(description="OGK-Agent (Console)")
     p.add_argument("--console", action="store_true", help="Chạy trực tiếp trên terminal để demo/test")
     p.add_argument("--enroll", help="Ghép đôi thiết bị bằng mã 8 ký tự rồi thoát")
     p.add_argument("--server", default=DEFAULT_SERVER_URL)
@@ -715,31 +836,7 @@ def main():
             r.stop()
         return
 
-    # Chế độ Windows Service (pywin32)
-    import win32event
-    import win32service
-    import win32serviceutil
-
-    class OGKService(win32serviceutil.ServiceFramework):
-        _svc_name_ = "OGKService"
-        _svc_display_name_ = "OpenGuard Kids Agent"
-        _svc_description_ = "Dịch vụ đồng hành và bảo vệ trẻ em OpenGuard Kids"
-
-        def __init__(self, svc_args):
-            super().__init__(svc_args)
-            self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
-            dns_port = 53
-            self.runner = AgentRunner(dns_port=dns_port, manage_dns=(dns_port == 53))
-
-        def SvcStop(self):
-            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-            self.runner.stop()
-            win32event.SetEvent(self.hWaitStop)
-
-        def SvcDoRun(self):
-            self.runner.run_forever()
-
-    win32serviceutil.HandleCommandLine(OGKService)
+    p.error("Hãy chọn --console, --enroll hoặc --reset-dns. Để chạy dạng Windows Service, dùng scripts/ogk_service.ps1.")
 
 
 if __name__ == "__main__":
