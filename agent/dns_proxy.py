@@ -157,6 +157,12 @@ def build_nxdomain(query: bytes, q_end: int) -> bytes:
     return header + query[12:q_end]
 
 
+def build_servfail(query: bytes, q_end: int) -> bytes:
+    """Máy chủ DNS phía trên không trả lời: báo SERVFAIL (lỗi mạng thật), không lẫn với NXDOMAIN của luật chặn (NT4)."""
+    rd = struct.unpack("!H", query[2:4])[0] & 0x0100
+    return query[:2] + struct.pack("!HHHHH", 0x8000 | rd | 0x0080 | 2, 1, 0, 0, 0) + query[12:q_end]
+
+
 def build_empty_noerror(query: bytes, q_end: int) -> bytes:
     """Trả NOERROR với 0 bản ghi (dùng chặn AAAA/HTTPS của SafeSearch để ép trình duyệt dùng bản ghi A an toàn)."""
     txid = query[:2]
@@ -333,7 +339,7 @@ class DNSProxyServer:
 
         if self.on_event and qtype in (1, 28) and reportable:
             self.on_event("domain_query", sld, detail)
-        return self._forward_upstream(packet) or build_nxdomain(packet, q_end)
+        return self._forward_upstream(packet) or build_servfail(packet, q_end)
 
     def _forward_upstream_tcp(self, packet: bytes, host: str, port: int, timeout: float = 2.0) -> bytes | None:
         try:

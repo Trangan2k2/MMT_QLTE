@@ -5,6 +5,7 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -15,6 +16,8 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, LOCAL_IPC_PORT
 from .local_store import LocalStore
+from .screen_time import windows_idle_seconds, windows_session_locked
+from .tray_icon import TrayIcon
 from .win_lock import (
     KeyboardLockBlocker,
     get_virtual_screen_rect,
@@ -59,13 +62,20 @@ def resolve_ipc_token(ipc_token: str = "", data_dir: str | Path = DEFAULT_DATA_D
     if env_tok := os.getenv("OGK_IPC_TOKEN", "").strip():
         return env_tok
     db_path = Path(data_dir) / "agent.db"
-    if db_path.exists():
-        store = LocalStore(db_path)
+    if db_path.exists() and os.access(db_path, os.W_OK):
         try:
-            return store.get_kv("ipc_token")
-        finally:
-            store.close()
-    return ""
+            store = LocalStore(db_path)
+        except sqlite3.OperationalError:   # tài khoản trẻ không có quyền trên agent.db (ACL)
+            store = None
+        if store:
+            try:
+                return store.get_kv("ipc_token")
+            finally:
+                store.close()
+    try:
+        return (Path(data_dir) / "ipc.token").read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
 
 
 def format_alert_message(alert: dict) -> str:
@@ -211,6 +221,7 @@ class TrayApp:
         ipc_port: int = LOCAL_IPC_PORT,
         ipc_token: str = "",
         data_dir: str | Path = DEFAULT_DATA_DIR,
+        require_icon: bool = sys.platform == "win32",
     ):
         self.base = f"http://127.0.0.1:{ipc_port}"
         self.data_dir = Path(data_dir)
@@ -227,6 +238,10 @@ class TrayApp:
         self._block_popup_cooldown: dict[tuple[str, str], float] = {}
         self._owner_note = "Do phụ huynh đặt"
         self._refresh_headers()
+
+        self.icon = TrayIcon()
+        self.require_icon = require_icon
+        self.icon_failed = False
 
         self.root = tk.Tk()
         self.root.title("Người Bạn Đồng Hành — Máy của em")
@@ -347,7 +362,33 @@ class TrayApp:
 
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self.alert_frame.pack(fill="x", padx=10, pady=6)
+        if self.icon.start():
+            self.root.protocol("WM_DELETE_WINDOW", self.root.withdraw)   # đóng cửa sổ thì vẫn còn biểu tượng khay
+        elif self.require_icon:
+            self.icon_failed = True   # không có chế độ ẩn: thiếu biểu tượng thì không chạy tiếp (F5)
+            print(f"[OGK] Không hiển thị được biểu tượng khay: {self.icon.error}", file=sys.stderr)
+            self.root.after(0, self.root.destroy)
+            return
         self.root.after(100, self._poll)
+
+    def _show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+
+    def _handle_icon_actions(self):
+        while not self.icon.actions.empty():
+            action = self.icon.actions.get()
+            self._show_window()
+            if action == "more_time":
+                self.ask_more_time()
+
+    def _report_presence(self):
+        """Báo cho agent biết biểu tượng còn hiển thị và em có đang thao tác hay không (đo trong đúng phiên của em)."""
+        self._ipc_post("/tray", {
+            "icon_visible": self.icon.visible or not self.require_icon,
+            "idle_sec": windows_idle_seconds(),
+            "session_locked": windows_session_locked(),
+        })
 
     def _set_text(self, widget: tk.Text, content: str):
         widget.config(state="normal")
@@ -583,9 +624,11 @@ class TrayApp:
             self._lock_win = None
 
     def _poll(self):
+        self._handle_icon_actions()
         try:
             r = self._ipc_get("/status")
             if r.status_code == 200:
+                self._report_presence()
                 d = r.json()
                 used_sec = int(d.get("used_sec", int(d.get("used_min", 0)) * 60))
                 used = used_sec // 60
@@ -633,6 +676,8 @@ class TrayApp:
                 else:
                     if self.dns_warn_frame.winfo_ismapped():
                         self.dns_warn_frame.pack_forget()
+                left = f"còn {max(0, lim - used)} phút" if lim > 0 else f"đã dùng {used} phút"
+                self.icon.update("Người Bạn Đồng Hành · " + ("máy đang khóa" if locked else left), locked)
                 self._handle_alerts(d.get("alerts") or [])
                 if locked:
                     self._show_lock_screen(lock_reason, used, lim)
@@ -783,6 +828,7 @@ class TrayApp:
             self.root.mainloop()
         finally:
             self._kbd_blocker.stop()
+            self.icon.stop()
 
 
 def main():

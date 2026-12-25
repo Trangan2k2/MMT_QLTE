@@ -5,6 +5,10 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from .secret_box import SecretBox
+
+SECRET_KEYS = frozenset({"access_token", "refresh_token"})   # mã hóa AES-GCM khi lưu (F5)
+
 
 def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat()
@@ -15,6 +19,7 @@ class LocalStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._box = SecretBox(self.db_path.parent / "agent.key")
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._init_schema()
@@ -47,6 +52,8 @@ class LocalStore:
             self.conn.commit()
 
     def set_kv(self, k: str, v: str):
+        if k in SECRET_KEYS and v:
+            v = self._box.encrypt(v)
         with self._lock:
             self.conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?, ?)", (k, v))
             self.conn.commit()
@@ -54,7 +61,9 @@ class LocalStore:
     def get_kv(self, k: str, default: str = "") -> str:
         with self._lock:
             row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (k,)).fetchone()
-            return row[0] if row else default
+        if not row:
+            return default
+        return self._box.decrypt(row[0]) if k in SECRET_KEYS else row[0]
 
     def save_policy(self, version: int, body: dict, sig: str):
         with self._lock:
@@ -62,6 +71,12 @@ class LocalStore:
                 "INSERT OR REPLACE INTO policy_cache(id, version, body, sig, cached_at) VALUES (1, ?, ?, ?, ?)",
                 (version, json.dumps(body, ensure_ascii=False), sig, _now_iso()),
             )
+            self.conn.commit()
+
+    def touch_policy(self):
+        """Ghi nhận vừa liên lạc được với máy chủ: hạn N ngày ngoại tuyến tính từ lần cuối này."""
+        with self._lock:
+            self.conn.execute("UPDATE policy_cache SET cached_at = ? WHERE id = 1", (_now_iso(),))
             self.conn.commit()
 
     def load_policy(self) -> tuple[dict | None, str | None, str | None]:
@@ -158,7 +173,7 @@ class LocalStore:
     def wipe_local(self):
         with self._lock:
             self.conn.execute("DELETE FROM event_queue")
-            self.conn.execute("DELETE FROM kv WHERE k = 'daily_state'")
+            self.conn.execute("DELETE FROM kv WHERE k IN ('daily_state', 'prev_daily_state')")
             self.conn.commit()
 
     def clear_enrollment(self, keep_server_url: bool = True):
@@ -171,6 +186,7 @@ class LocalStore:
             "fingerprint",
             "machine_fp",
             "daily_state",
+            "prev_daily_state",
         ]
         if not keep_server_url:
             keys.append("server_url")

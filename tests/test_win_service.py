@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_DNS_PS1 = REPO_ROOT / "scripts" / "windows_dns.ps1"
 OGK_SERVICE_PS1 = REPO_ROOT / "scripts" / "ogk_service.ps1"
 SERVICE_PY = REPO_ROOT / "agent" / "service.py"
+WIN_SERVICE_PY = REPO_ROOT / "agent" / "win_service.py"
 
 
 def _make_completed(cmd, rc=0, stdout="", stderr=""):
@@ -282,8 +283,8 @@ def test_agent_runner_manage_dns_false_skips_dns_manager(tmp_path):
 
 
 def test_ogk_service_class_ast_and_cli_flags():
-    src = SERVICE_PY.read_text(encoding="utf-8")
-    tree = ast.parse(src, filename=str(SERVICE_PY))
+    src = WIN_SERVICE_PY.read_text(encoding="utf-8")
+    tree = ast.parse(src, filename=str(WIN_SERVICE_PY))
 
     svc_classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "OGKService"]
     assert len(svc_classes) == 1
@@ -299,8 +300,7 @@ def test_ogk_service_class_ast_and_cli_flags():
 
     # Kiểm tra OGKService bật manage_dns=(dns_port == 53)
     assert "manage_dns=(dns_port == 53)" in src
-    assert "--manage-dns" in src
-    assert "--reset-dns" in src
+    assert "require_tray=True" in src
 
 
 def test_cli_reset_dns_invokes_restore():
@@ -358,10 +358,10 @@ def test_ogk_service_ps1_structure_and_balance():
         "WindowsBuiltInRole]::Administrator",
         "$PythonExe",
         "$AgentDir",
-        "agent.service",
+        "win_service.py",
         "sc.exe failure",
         "sc.exe failureflag",
-        "run/5000/run/10000/run/30000",
+        "restart/5000/restart/10000/run/30000",
         "windows_dns.ps1",
         "restore",
         "status",

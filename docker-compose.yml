@@ -7,6 +7,7 @@ services:
       OGK_TRUST_PROXY: "1"
       OGK_DB: "sqlite:////data/ogk.db"
       OGK_KEY: "/data/ogk_ed25519.pem"
+      OGK_DATA_KEY_FILE: "/data/ogk_data.key"
       OGK_TZ_HOURS: "${OGK_TZ_HOURS:-7}"
     volumes:
       - ogk_data:/data

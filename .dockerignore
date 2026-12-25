@@ -6,3 +6,6 @@ __pycache__
 ogk.db*
 ogk_ed25519.pem
 agent_data
+*.key
+certs
+results
