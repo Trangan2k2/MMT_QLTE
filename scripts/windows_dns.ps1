@@ -155,7 +155,7 @@ function Set-DohFirewallRules {
 
 function Enable-OgkDns {
     Assert-Administrator
-    $adapters = Get-UpAdapters
+    $adapters = @(Get-UpAdapters)
     if ($adapters.Count -eq 0) {
         Write-Host "[OGK-DNS] Không tìm thấy network adapter nào đang Up."
         return
@@ -177,12 +177,10 @@ function Enable-OgkDns {
                     $isStatic = $false
                 }
             } else {
-                $dnsInfo = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-                if ($null -ne $dnsInfo -and $null -ne $dnsInfo.ServerAddresses) {
-                    $currentServers = @($dnsInfo.ServerAddresses | Where-Object {
-                        -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
-                    })
-                }
+                $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+                $currentServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
+                })
             }
 
             $backupEntries += [PSCustomObject]@{
@@ -243,6 +241,9 @@ function Restore-OgkDns {
         $currentAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue)
 
         foreach ($entry in @($backup.adapters)) {
+            if ($null -eq $entry) {
+                continue
+            }
             $target = $currentAdapters | Where-Object {
                 ($entry.InterfaceGuid -and ([string]$_.InterfaceGuid -eq [string]$entry.InterfaceGuid)) -or
                 ($_.ifIndex -eq [int]$entry.InterfaceIndex)
@@ -257,8 +258,9 @@ function Restore-OgkDns {
             if ($entry.IsStatic -and $savedAddresses.Count -gt 0) {
                 Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ServerAddresses $savedAddresses
                 try {
-                    $v6Info = Get-DnsClientServerAddress -InterfaceIndex $target.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
-                    if ($null -ne $v6Info -and $v6Info.ServerAddresses -contains "::1") {
+                    $v6Info = @(Get-DnsClientServerAddress -InterfaceIndex $target.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue)
+                    $v6Servers = @($v6Info | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+                    if ($v6Servers -contains "::1") {
                         Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
                         Set-DnsClientServerAddress -InterfaceIndex $target.ifIndex -ServerAddresses $savedAddresses
                     }
@@ -273,12 +275,13 @@ function Restore-OgkDns {
         }
 
         # Fallback: reset thêm các adapter đang Up khác nếu vẫn còn trỏ về $DnsAddress
-        foreach ($adapter in (Get-UpAdapters)) {
+        foreach ($adapter in @(Get-UpAdapters)) {
             if ($restoredIndices.ContainsKey([int]$adapter.ifIndex)) {
                 continue
             }
-            $dnsInfo = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-            if ($null -ne $dnsInfo -and $dnsInfo.ServerAddresses -contains $DnsAddress) {
+            $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            $dnsServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            if ($dnsServers -contains $DnsAddress) {
                 Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses
                 Write-Host "[OGK-DNS] Fallback reset DHCP DNS cho '$($adapter.Name)'."
             }
@@ -288,9 +291,10 @@ function Restore-OgkDns {
         Write-Host "[OGK-DNS] Đã xóa file backup $BackupPath"
     } else {
         Write-Host "[OGK-DNS] Không tìm thấy file backup tại $BackupPath; thực hiện fallback reset DHCP."
-        foreach ($adapter in (Get-UpAdapters)) {
-            $dnsInfo = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-            if ($null -ne $dnsInfo -and $dnsInfo.ServerAddresses -contains $DnsAddress) {
+        foreach ($adapter in @(Get-UpAdapters)) {
+            $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            $dnsServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            if ($dnsServers -contains $DnsAddress) {
                 Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses
                 Write-Host "[OGK-DNS] Đã reset DHCP DNS cho '$($adapter.Name)'."
             }
@@ -305,13 +309,14 @@ function Restore-OgkDns {
 function Show-OgkDnsStatus {
     $hasBackup = Test-Path -LiteralPath $BackupPath
     Write-Host "[OGK-DNS] Backup active: $hasBackup ($BackupPath)"
-    foreach ($adapter in (Get-UpAdapters)) {
+    foreach ($adapter in @(Get-UpAdapters)) {
         $guid = [string]$adapter.InterfaceGuid
         $nameServer = Get-RegistryNameServer -InterfaceGuid $guid
         $mode = if ([string]::IsNullOrWhiteSpace($nameServer)) { "DHCP" } else { "Static" }
-        $dnsInfo = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-        $servers = if ($null -ne $dnsInfo -and $dnsInfo.ServerAddresses) {
-            ($dnsInfo.ServerAddresses -join ', ')
+        $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+        $serverList = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+        $servers = if ($serverList.Count -gt 0) {
+            ($serverList -join ', ')
         } else {
             "(none)"
         }
