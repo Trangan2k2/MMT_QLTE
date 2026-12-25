@@ -126,7 +126,7 @@ Trình khởi chạy **`agent.start`** sẽ tự động làm toàn bộ thay ch
 1. Tự chọn thư mục dữ liệu cục bộ (`./agent_data` khi chạy user thường — không cần gõ `export OGK_AGENT_DIR` hay `$env:OGK_AGENT_DIR`).
 2. **Lần đầu chưa ghép đôi**: tự mở cửa sổ nhập **Địa chỉ Server**, **Tên máy**, **Mã ghép đôi 8 ký tự** (lấy ở tab *«Hồ sơ & Độ tuổi»* trên Dashboard) kèm ô **tick đồng ý** (nguyên tắc minh bạch NT1). Trên Dashboard phụ huynh sẽ tự hiện thông báo ngay khi ghép đôi thành công.
 3. Tự nhớ địa chỉ Server trong `agent.db` cho các lần mở sau.
-4. Tự chọn cổng DNS trống (`53` nếu có quyền Admin/root, ngược lại tự chọn `15353` / `15354` / `15355` để tránh cổng `5353` của mDNS).
+4. Tự chọn cổng DNS trống (`53` nếu có quyền Admin/root, ngược lại tự chọn `15353` / `15354` / `15355` để tránh cổng `5353` của mDNS). **Trên Windows, `python -m agent.start` sẽ tự xin quyền Administrator (UAC) để mở DNS cổng `53`, tắt DoH/QUIC trên trình duyệt và bật lọc web ngay** (dùng `--no-elevate` nếu chỉ muốn chạy thử không đổi DNS hệ thống).
 5. **Chống chạy trùng tiến trình**: nếu dịch vụ Agent đã chạy sẵn trên cổng IPC `47831`, lệnh này chỉ mở thêm giao diện Tray mà không bị lỗi `Address already in use`.
 6. Tự bật dịch vụ nền + mở giao diện **Người Bạn Đồng Hành — Máy của em** (3 tab: *Tổng quan*, *Báo cáo của em*, *Nhật ký luật*), và tự dừng gọn gàng khi đóng cửa sổ.
 

@@ -71,6 +71,8 @@ def default_matrix():
 
 def default_policy(age):
     return {"daily_limit_min": 120,
+            "weekday_limit_min": 120,
+            "weekend_limit_min": 180,
             "schedule_matrix": default_matrix(),
             "groups": {"study": {"name": "Học tập", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 0},
                        "fun": {"name": "Giải trí", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 60},
@@ -81,6 +83,11 @@ def default_policy(age):
                     "inappropriate": "block", "unclassified": "limit" if age < 10 else "allow"},
             "safesearch": True, "exempt": ["edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"],
             "custom_block": [], "owner_note": "Do phụ huynh đặt"}
+
+def policy_daily_limit_min(pol: dict, day: dt.date | None = None) -> int:
+    d = day or (now() + TZ).date()
+    key = "weekend_limit_min" if d.weekday() >= 5 else "weekday_limit_min"
+    return int(pol.get(key, pol.get("daily_limit_min", 0)))
 
 def latest(db, cid):
     return db.scalar(select(Policy).where(Policy.child_id == cid).order_by(Policy.version.desc()).limit(1))
@@ -301,9 +308,16 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
     ]
     log = [dict(ts=a.ts + TZ, actor=a.actor, action=a.action, what=changes(a.old, a.new) if a.new else [])
            for a in db.scalars(select(Audit).where(Audit.target == f"child:{cid}").order_by(Audit.id.desc()).limit(15))]
+    today_date = (now() + TZ).date()
+    is_weekend = today_date.weekday() >= 5
+    today_base_limit = policy_daily_limit_min(pol, today_date)
+    extra_today_min = child_extra_today(db, cid)
+    effective_limit_today = max(0, today_base_limit + extra_today_min) if today_base_limit > 0 else 0
     return page(request, "child.html", c=c, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
                 tab=tab, pol=pol, st=st, gs=gs, nowpct=nowpct, devs=devs, online=online, reqs=reqs,
                 pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code, paired=paired,
+                today_base_limit=today_base_limit, extra_today_min=extra_today_min,
+                effective_limit_today=effective_limit_today, is_weekend=is_weekend,
                 WEB_CATS=WEB_CATS, DAYS=DAYS, tz=TZ, parent=p)
 
 @app.get("/children/{cid}/live")
@@ -367,8 +381,18 @@ async def mutate(db, p, request, cid, tab, fn, action="policy_update"):
     return RedirectResponse(f"/children/{cid}?tab={tab}", 303)
 
 @app.post("/children/{cid}/limit")
-async def set_limit(cid: int, request: Request, daily: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
-    return await mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=min(max(daily, 0), 1440)))
+async def set_limit(cid: int, request: Request, daily: int | None = Form(None), weekday: int | None = Form(None),
+                    weekend: int | None = Form(None), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    if weekday is not None or weekend is not None:
+        def fn(b):
+            wd = min(max(weekday if weekday is not None else int(b.get("weekday_limit_min", b.get("daily_limit_min", 0))), 0), 1440)
+            we = min(max(weekend if weekend is not None else int(b.get("weekend_limit_min", b.get("daily_limit_min", 0))), 0), 1440)
+            b.update(weekday_limit_min=wd, weekend_limit_min=we, daily_limit_min=wd)
+        return await mutate(db, p, request, cid, "apps", fn)
+    if daily is not None:
+        dv = min(max(daily, 0), 1440)
+        return await mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=dv, weekday_limit_min=dv, weekend_limit_min=dv))
+    raise HTTPException(422, "Thiếu giới hạn thời gian")
 
 @app.post("/children/{cid}/groups")
 async def set_group(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -514,11 +538,12 @@ async def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(veri
     return RedirectResponse(f"/children/{cid}?tab=profile", 303)
 
 @app.post("/children/{cid}/command")
-async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time"] = Form(...),
+async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time", "sub_time"] = Form(...),
                   minutes: int = Form(15), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     own_child(db, p, cid); sent = []
+    eff_min = min(max(minutes, 1), 240) if type in ("add_time", "sub_time") else 0
     for d in db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)):  # noqa: E712
-        cmd = Command(device_id=d.id, type=type, minutes=min(max(minutes, 0), 240), created_at=now()); db.add(cmd); db.flush()
+        cmd = Command(device_id=d.id, type=type, minutes=eff_min, created_at=now()); db.add(cmd); db.flush()
         audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}"); sent.append((d.id, cmd))
     db.commit()
     for did, cmd in sent:
@@ -548,6 +573,11 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
             exempt = body.setdefault("exempt", [])
             if dom not in exempt: exempt.append(dom)
             issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
+        if decision == "approve":
+            pol_ver = latest(db, c.id).version
+            subj = re.sub(r"[^A-Za-z0-9._-]+", "_", r.subject or r.kind)[:100]
+            db.add(Ev(event_id="ov_" + secrets.token_hex(8), ts=now().isoformat(), device_id=r.device_id,
+                      child_id=c.id, type="override_granted", subject=subj, duration_sec=0, policy_id=pol_ver))
         audit(db, ip(request), f"parent:{p.id}", f"request_{r.status}", f"child:{c.id}"); db.commit()
         if new_cmd:
             await push_device_ws(r.device_id, {"cmd_id": new_cmd.id, "type": new_cmd.type, "minutes": new_cmd.minutes})
@@ -645,12 +675,29 @@ def ingest(b: EventsIn, d=Depends(dev_auth), db=Depends(get_db)):
 def new_request(b: ReqIn, d=Depends(dev_auth), db=Depends(get_db)):
     rate(f"req:{d.id}", 10, 3600)
     r = Req(child_id=d.child_id, device_id=d.id, kind=b.kind, subject=b.subject, reason=b.reason, minutes=b.minutes, created_at=now())
-    db.add(r); db.commit(); return {"request_id": r.id}
+    db.add(r)
+    pol_ver = latest(db, d.child_id).version
+    ev_subj = re.sub(r"[^A-Za-z0-9._-]+", "_", b.subject or b.kind)[:100]
+    db.add(Ev(event_id="req_" + secrets.token_hex(8), ts=now().isoformat(), device_id=d.id,
+              child_id=d.child_id, type="unlock_request", subject=ev_subj, duration_sec=0, policy_id=pol_ver))
+    db.commit(); return {"request_id": r.id}
+
+@app.get("/api/device/me/requests")
+def me_requests(d=Depends(dev_auth), db=Depends(get_db)):
+    rows = db.scalars(select(Req).where(Req.device_id == d.id).order_by(Req.id.desc()).limit(15))
+    return [{"id": r.id, "kind": r.kind, "subject": r.subject, "minutes": r.minutes,
+             "reason": r.reason, "status": r.status, "created_at": r.created_at.isoformat() + "Z"} for r in rows]
 
 @app.get("/api/device/me/report")   # bé xem được đúng báo cáo của mình (NT5)
 def me_report(d=Depends(dev_auth), db=Depends(get_db)):
     pol = json.loads(latest(db, d.child_id).body); st = stats(db, d.child_id, pol)
-    return {"daily_limit_min": pol["daily_limit_min"], **st}
+    base_lim = policy_daily_limit_min(pol)
+    extra = extra_today(db, d.id)
+    eff_lim = max(0, base_lim + extra) if base_lim > 0 else 0
+    return {"daily_limit_min": eff_lim, "base_daily_limit_min": base_lim,
+            "weekday_limit_min": int(pol.get("weekday_limit_min", pol["daily_limit_min"])),
+            "weekend_limit_min": int(pol.get("weekend_limit_min", pol["daily_limit_min"])),
+            "extra_today_min": extra, **st}
 
 @app.get("/api/device/me/audit")
 def me_audit(d=Depends(dev_auth), db=Depends(get_db)):
@@ -699,7 +746,12 @@ def lock_state(db, did):
 
 def extra_today(db, did):
     start = dt.datetime.combine((now() + TZ).date(), dt.time()) - TZ
-    return sum(c.minutes for c in db.scalars(select(Command).where(Command.device_id == did, Command.type == "add_time", Command.created_at >= start)))
+    cmds = db.scalars(select(Command).where(Command.device_id == did, Command.type.in_(["add_time", "sub_time"]), Command.created_at >= start))
+    return sum(c.minutes if c.type == "add_time" else -c.minutes for c in cmds)
+
+def child_extra_today(db, cid) -> int:
+    devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
+    return extra_today(db, devs[-1].id) if devs else 0
 
 def kid_rev(db, d):
     reqs = db.scalars(select(Req).where(Req.device_id == d.id)).all()
@@ -728,12 +780,14 @@ def kid_home(request: Request, m: str = "", d=Depends(kid_of), db=Depends(get_db
     process_commands(db, d)
     pol = json.loads(latest(db, d.child_id).body); st = stats(db, d.child_id, pol); gs, nowpct = groups_view(pol, st)
     extra = extra_today(db, d.id)
+    base_lim = policy_daily_limit_min(pol)
+    eff_limit = max(0, base_lim + extra) if base_lim > 0 else 0
     reqs = db.scalars(select(Req).where(Req.device_id == d.id).order_by(Req.id.desc()).limit(10)).all()
     notes = db.scalars(select(Command).where(Command.device_id == d.id, Command.type != "wipe_local").order_by(Command.id.desc()).limit(5)).all()
     log = [dict(ts=a.ts + TZ, what=changes(a.old, a.new) if a.new else [], action=a.action)
            for a in db.scalars(select(Audit).where(Audit.target == f"child:{d.child_id}").order_by(Audit.id.desc()).limit(8))]
     return page(request, "kid.html", mode="home", child=db.get(Child, d.child_id), pol=pol, st=st, gs=gs, nowpct=nowpct,
-                limit=pol["daily_limit_min"] + extra, extra=extra, locked=lock_state(db, d.id), reqs=reqs, notes=notes,
+                limit=eff_limit, extra=extra, locked=lock_state(db, d.id), reqs=reqs, notes=notes,
                 log=log, rev=kid_rev(db, d), m=m, tz=TZ)
 
 @app.post("/kid/request")
@@ -742,7 +796,12 @@ def kid_request(kind: Literal["more_time", "open_app", "unblock_domain"] = Form(
     rate(f"req:{d.id}", 10, 3600)
     if subject and not EXE.match(subject): raise HTTPException(422)
     db.add(Req(child_id=d.child_id, device_id=d.id, kind=kind, subject=subject, reason=reason.strip()[:200],
-               minutes=min(max(minutes, 0), 120), created_at=now())); db.commit()
+               minutes=min(max(minutes, 0), 120), created_at=now()))
+    pol_ver = latest(db, d.child_id).version
+    ev_subj = re.sub(r"[^A-Za-z0-9._-]+", "_", subject or kind)[:100]
+    db.add(Ev(event_id="req_" + secrets.token_hex(8), ts=now().isoformat(), device_id=d.id,
+              child_id=d.child_id, type="unlock_request", subject=ev_subj, duration_sec=0, policy_id=pol_ver))
+    db.commit()
     return RedirectResponse("/kid/home?m=sent", 303)
 
 @app.post("/kid/simulate")   # chỉ để demo: giả lập em vừa dùng một app, agent thật sẽ tự gửi sự kiện này
@@ -752,9 +811,10 @@ def kid_simulate(exe: str = Form(...), minutes: int = Form(...), d=Depends(kid_o
     if not a: raise HTTPException(404)
     minutes = min(max(minutes, 1), 120); st = stats(db, d.child_id, pol)
     g = next(x for x in groups_view(pol, st)[0] if x["id"] == a["group"])
-    limit = pol["daily_limit_min"] + extra_today(db, d.id)
+    base_lim = policy_daily_limit_min(pol)
+    limit = max(0, base_lim + extra_today(db, d.id)) if base_lim > 0 else 0
     reason = ("locked" if lock_state(db, d.id) else "disabled" if not a["enabled"] else "closed" if g["cls"] == "off"
-              else "limit" if st["used_today"] + minutes > limit else "")
+              else "limit" if base_lim > 0 and st["used_today"] + minutes > limit else "")
     db.add(Ev(event_id=secrets.token_hex(8), ts=now().isoformat(), device_id=d.id, child_id=d.child_id,
               type="blocked_app" if reason else "app_stop", subject=exe, duration_sec=0 if reason else minutes * 60, policy_id=pol["version"]))
     db.commit()

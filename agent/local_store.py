@@ -161,6 +161,26 @@ class LocalStore:
             self.conn.execute("DELETE FROM kv WHERE k = 'daily_state'")
             self.conn.commit()
 
+    def clear_enrollment(self, keep_server_url: bool = True):
+        keys = [
+            "device_id",
+            "access_token",
+            "refresh_token",
+            "pubkey",
+            "child_name",
+            "fingerprint",
+            "machine_fp",
+            "daily_state",
+        ]
+        if not keep_server_url:
+            keys.append("server_url")
+        q = ",".join("?" for _ in keys)
+        with self._lock:
+            self.conn.execute(f"DELETE FROM kv WHERE k IN ({q})", keys)
+            self.conn.execute("DELETE FROM policy_cache")
+            self.conn.execute("DELETE FROM event_queue")
+            self.conn.commit()
+
     def close(self):
         with self._lock:
             self.conn.close()

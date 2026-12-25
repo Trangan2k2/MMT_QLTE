@@ -26,13 +26,42 @@ DOH_ENDPOINTS = frozenset({
     "cloudflare-dns.com",
     "mozilla.cloudflare-dns.com",
     "1dot1dot1dot1.cloudflare-dns.com",
+    "one.one.one.one",
+    "family.cloudflare-dns.com",
+    "security.cloudflare-dns.com",
     "dns.quad9.net",
+    "dns9.quad9.net",
+    "dns10.quad9.net",
+    "dns11.quad9.net",
     "doh.opendns.com",
     "dns.adguard.com",
     "dns.adguard-dns.com",
     "doh.cleanbrowsing.org",
     "dns.nextdns.io",
+    "doh.dns.sb",
+    "dns.alidns.com",
+    "doh.pub",
+    "dns.controld.com",
+    "freedns.controld.com",
+    "doh.mullvad.net",
+    "dns.mullvad.net",
+    "use-application-dns.net",
 })
+
+# Ánh xạ tên miền nền tảng -> các tên miền CDN/media đi kèm khi phụ huynh chặn thủ công
+COMPANION_DOMAINS: dict[str, tuple[str, ...]] = {
+    "youtube.com": ("googlevideo.com", "ytimg.com", "youtu.be", "youtube-nocookie.com", "ggpht.com"),
+    "tiktok.com": ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "musical.ly", "byteoversea.com", "ibytedtos.com"),
+    "facebook.com": ("fbcdn.net", "fbsbx.com", "fb.com", "facebook.net", "messenger.com"),
+    "instagram.com": ("cdninstagram.com",),
+    "twitter.com": ("twimg.com", "t.co", "x.com"),
+    "x.com": ("twimg.com", "t.co", "twitter.com"),
+    "roblox.com": ("rbxcdn.com", "robloxlabs.com"),
+    "discord.com": ("discordapp.com", "discordapp.net", "discord.gg", "discord.media"),
+    "netflix.com": ("nflxvideo.net", "nflxso.net", "nflximg.net", "nflxext.com"),
+    "twitch.tv": ("ttvnw.net", "jtvnw.net"),
+    "zalo.me": ("zaloapp.com", "zadn.vn"),
+}
 
 # F2: Ánh xạ SafeSearch / Restricted Mode theo tên miền
 SAFESEARCH_CNAME_MAP = {

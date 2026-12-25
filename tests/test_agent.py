@@ -275,10 +275,11 @@ def test_tray_ipc_token_auto_resolution():
         tok = resolve_ipc_token(data_dir=tmp_dir)
         assert tok and tok == runner.ipc_token
         base = f"http://127.0.0.1:{runner.bound_ipc_port}"
-        assert httpx.get(f"{base}/status", timeout=2.0).status_code == 403
-        ok = httpx.get(f"{base}/status", headers={"X-IPC-Token": tok}, timeout=2.0)
-        assert ok.status_code == 200
-        body = ok.json()
+        with httpx.Client(trust_env=False, timeout=2.0) as cli:
+            assert cli.get(f"{base}/status").status_code == 403
+            ok = cli.get(f"{base}/status", headers={"X-IPC-Token": tok})
+            assert ok.status_code == 200
+            body = ok.json()
         assert body["daily_limit_min"] == 120 and "group_used_min" in body
     finally:
         runner.stop()
@@ -414,18 +415,19 @@ def test_ipc_report_audit_alerts_and_tray_formatters():
         base = f"http://127.0.0.1:{runner.bound_ipc_port}"
         hdr = {"X-IPC-Token": runner.ipc_token}
 
-        st = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
-        assert len(st["alerts"]) == 2
-        assert st["alerts"][0]["kind"] == "blocked_domain" and st["alerts"][0]["subject"] == "tiktok.com"
-        assert "tiktok.com" in format_alert_message(st["alerts"][0])
-        assert "5m" in format_alert_message(st["alerts"][1])
+        with httpx.Client(trust_env=False, timeout=2.0) as cli:
+            st = cli.get(f"{base}/status", headers=hdr).json()
+            assert len(st["alerts"]) == 2
+            assert st["alerts"][0]["kind"] == "blocked_domain" and st["alerts"][0]["subject"] == "tiktok.com"
+            assert "tiktok.com" in format_alert_message(st["alerts"][0])
+            assert "5m" in format_alert_message(st["alerts"][1])
 
-        rep = httpx.get(f"{base}/report", headers=hdr, timeout=2.0).json()
-        assert not rep["offline"] and "daily_limit_min" in rep
-        assert "Hôm nay đã dùng:" in format_report_text(rep)
+            rep = cli.get(f"{base}/report", headers=hdr).json()
+            assert not rep["offline"] and "daily_limit_min" in rep
+            assert "Hôm nay đã dùng:" in format_report_text(rep)
 
-        aud = httpx.get(f"{base}/audit", headers=hdr, timeout=2.0).json()
-        assert not aud["offline"] and len(aud["items"]) >= 1
-        assert "device_enrolled" in format_audit_text(aud["items"])
+            aud = cli.get(f"{base}/audit", headers=hdr).json()
+            assert not aud["offline"] and len(aud["items"]) >= 1
+            assert "device_enrolled" in format_audit_text(aud["items"])
     finally:
         runner.stop()

@@ -2,12 +2,24 @@
 import base64
 import json
 import datetime as dt
+import re
+import socket
+import sys
+from urllib.parse import urlparse
+import uuid
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .config import FAIL_MODE_ON_EXPIRE, OFFLINE_EXPIRE_DAYS
 from .local_store import LocalStore
+
+_SAFE_SUBJ_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def current_machine_fingerprint() -> str:
+    """Định danh máy cục bộ để phát hiện agent.db bị chép từ thiết bị khác."""
+    return f"{sys.platform}-{socket.gethostname()}-{uuid.getnode():012x}"
 
 
 def canonical_json(data: dict) -> bytes:
@@ -38,7 +50,15 @@ class AgentNetClient:
         self.server_url = server_url.rstrip("/")
         self.store = store
         self.verify_tls = verify_tls
-        self.client = httpx.Client(base_url=self.server_url, timeout=10.0, verify=verify_tls)
+        host = (urlparse(self.server_url).hostname or "").lower()
+        is_local = host in ("127.0.0.1", "localhost", "::1")
+        self.client = httpx.Client(
+            base_url=self.server_url,
+            timeout=10.0,
+            verify=verify_tls,
+            trust_env=not is_local,
+        )
+        self.auth_revoked: bool = False
 
     def _headers(self) -> dict[str, str]:
         tok = self.store.get_kv("access_token")
@@ -48,12 +68,15 @@ class AgentNetClient:
         r = self.client.post("/api/device/enroll", json={"code": code, "fingerprint": fingerprint, "name": name})
         r.raise_for_status()
         data = r.json()
+        self.auth_revoked = False
         self.store.set_kv("device_id", str(data["device_id"]))
         self.store.set_kv("access_token", data["token"])
         self.store.set_kv("refresh_token", data.get("refresh_token", ""))
         self.store.set_kv("pubkey", data["pubkey"])
         self.store.set_kv("server_url", self.server_url)
         self.store.set_kv("child_name", str(data.get("child_name", "")))
+        self.store.set_kv("fingerprint", fingerprint)
+        self.store.set_kv("machine_fp", current_machine_fingerprint())
         return data
 
     def refresh_access_token(self) -> bool:
@@ -64,18 +87,49 @@ class AgentNetClient:
             r = self.client.post("/api/device/refresh", json={"refresh_token": rtok})
         except httpx.RequestError:
             return False
+        if r.status_code == 401:
+            self.auth_revoked = True
+            return False
         if r.status_code != 200:
             return False
         data = r.json()
+        self.auth_revoked = False
         self.store.set_kv("access_token", data["token"])
         self.store.set_kv("refresh_token", data["refresh_token"])
         return True
 
     def _req(self, method: str, path: str, **kwargs) -> httpx.Response:
         r = self.client.request(method, path, headers=self._headers(), **kwargs)
-        if r.status_code == 401 and self.refresh_access_token():
-            r = self.client.request(method, path, headers=self._headers(), **kwargs)
+        if r.status_code == 401:
+            if self.refresh_access_token():
+                r = self.client.request(method, path, headers=self._headers(), **kwargs)
+                if r.status_code == 401:
+                    self.auth_revoked = True
+            elif not self.store.get_kv("refresh_token"):
+                self.auth_revoked = True
         return r
+
+    def check_session_status(self) -> str:
+        """Kiểm tra phiên ghép đôi hiện tại với Server: trả về 'ok', 'revoked', hoặc 'offline'."""
+        try:
+            r = self._req("GET", "/api/device/policy")
+        except httpx.RequestError:
+            return "offline"
+        if r.status_code == 401:
+            return "revoked"
+        if r.status_code == 200:
+            try:
+                data = r.json()
+                pol = data["policy"]
+                sig = data["sig"]
+                pub = self.store.get_kv("pubkey") or data.get("pubkey", "")
+                if not verify_policy_signature(pol, sig, pub):
+                    return "revoked"
+                self.store.save_policy(pol.get("version", 1), pol, sig)
+                return "ok"
+            except Exception:
+                return "revoked"
+        return "offline"
 
     def fetch_and_verify_policy(self) -> dict | None:
         r = self._req("GET", "/api/device/policy")
@@ -107,8 +161,13 @@ class AgentNetClient:
             batch = self.store.peek_events(200)
             if not batch:
                 break
+            payload = []
+            for ev in batch:
+                raw_subj = str(ev.get("subject") or "")
+                clean_subj = _SAFE_SUBJ_RE.sub("_", raw_subj)[:100]
+                payload.append({**ev, "subject": clean_subj})
             try:
-                r = self._req("POST", "/api/device/events", json={"events": batch})
+                r = self._req("POST", "/api/device/events", json={"events": payload})
             except httpx.RequestError:
                 break
             if r.status_code != 200:
@@ -155,6 +214,13 @@ class AgentNetClient:
     def get_my_audit(self) -> list[dict] | None:
         try:
             r = self._req("GET", "/api/device/me/audit")
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
+    def get_my_requests(self) -> list[dict] | None:
+        try:
+            r = self._req("GET", "/api/device/me/requests")
             return r.json() if r.status_code == 200 else None
         except Exception:
             return None

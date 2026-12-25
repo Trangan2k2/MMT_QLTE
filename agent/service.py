@@ -70,6 +70,8 @@ class AgentRunner:
         self.apps = AppController(initial_group_sec=dstate["group_sec"])
         self.locked = bool(dstate["locked"])
         self._locked_by_quota = bool(dstate["locked_by_quota"])
+        self._locked_by_schedule = False
+        self._schedule_override_slot: tuple[str, int] | None = None
         self.extra_min = int(dstate["extra_min"])
 
         self.ipc_token = self.store.get_kv("ipc_token") or secrets.token_hex(16)
@@ -91,6 +93,9 @@ class AgentRunner:
         self._ipc_srv: ThreadingHTTPServer | None = None
         self.manage_dns = manage_dns
         self.dns_manager = dns_manager if dns_manager is not None else WindowsDNSManager()
+        self._dns_system_enabled = False
+        self.dns_error = ""
+        self._urgent_event_flush = threading.Event()
         self.os_lock = os_lock
         self._os_lock_fn = os_lock_fn
 
@@ -108,11 +113,53 @@ class AgentRunner:
             group_sec=self.apps.group_used_sec,
         )
 
+    def _base_daily_limit_min(self, now_local: dt.datetime | None = None) -> int:
+        now_local = now_local or dt.datetime.now()
+        key = "weekend_limit_min" if now_local.weekday() >= 5 else "weekday_limit_min"
+        return int(self.policy.get(key, self.policy.get("daily_limit_min", 0)))
+
+    def _effective_daily_limit_min(self, now_local: dt.datetime | None = None) -> int:
+        base = self._base_daily_limit_min(now_local)
+        return max(0, base + self.extra_min) if base > 0 else 0
+
+    def enforce_schedule_lock(self, now_local: dt.datetime | None = None) -> bool:
+        """Khóa máy ngay (< 5s) khi ngoài khung giờ lịch tuần 7×48; tự mở khi quay lại khung giờ cho phép."""
+        now_local = now_local or dt.datetime.now()
+        cur_slot_key = (now_local.date().isoformat(), now_local.hour * 2 + (now_local.minute // 30))
+        slot_ok = self.apps.slot_allowed(self.policy, now_local)
+        with self._state_lock:
+            if not slot_ok and self._schedule_override_slot != cur_slot_key:
+                if not self.locked:
+                    self.locked = True
+                    self._locked_by_schedule = True
+                    self._locked_by_quota = False
+                    self.record_alert("locked", subject="schedule")
+                    self.store.enqueue_event(
+                        make_event_id(), "locked", subject="schedule", policy_id=self.policy.get("version")
+                    )
+                    self._flush_os_dns_cache()
+                    self._persist_daily_state()
+                    if self.os_lock:
+                        lock_os_screen(lock_fn=self._os_lock_fn)
+                return True
+            if slot_ok and self.locked and self._locked_by_schedule:
+                self._schedule_override_slot = None
+                base = self._base_daily_limit_min(now_local)
+                tot_sec = max(0, (base + self.extra_min) * 60)
+                if base > 0 and self.tracker.used_today_sec >= tot_sec:
+                    self._locked_by_schedule = False
+                    self._locked_by_quota = True
+                else:
+                    self.locked = False
+                    self._locked_by_schedule = False
+                self._persist_daily_state()
+            return self.locked
+
     def _dns_runtime_state(self) -> dict:
         now_local = dt.datetime.now()
-        used_min = int(self.tracker.used_today_sec // 60)
-        daily_lim = self.policy.get("daily_limit_min", 0) + self.extra_min
-        daily_exhausted = daily_lim > 0 and used_min >= daily_lim
+        base = self._base_daily_limit_min(now_local)
+        tot_sec = max(0, (base + self.extra_min) * 60)
+        daily_exhausted = base > 0 and int(self.tracker.used_today_sec) >= tot_sec
         fun_blocked = not self.apps.slot_allowed(self.policy, now_local)
         fun_grp = self.policy.get("groups", {}).get("fun")
         if fun_grp and not fun_blocked:
@@ -130,14 +177,34 @@ class AgentRunner:
             "fun_blocked": fun_blocked,
         }
 
+    def _flush_os_dns_cache(self):
+        if not self.manage_dns:
+            return
+        flush_fn = getattr(self.dns_manager, "flush_cache", None)
+        if callable(flush_fn):
+            try:
+                flush_fn()
+            except Exception:
+                pass
+
     def sync_policy_now(self) -> bool:
         try:
             new_pol = self.net.fetch_and_verify_policy()
         except Exception:
             return False
         if new_pol:
+            web_changed = False
             with self._state_lock:
+                old_pol = self.policy or {}
+                for k in ("web", "custom_block", "exempt", "safesearch"):
+                    if old_pol.get(k) != new_pol.get(k):
+                        web_changed = True
+                        break
+                if old_pol.get("schedule_matrix") != new_pol.get("schedule_matrix"):
+                    self._schedule_override_slot = None
                 self.policy = new_pol
+            if web_changed:
+                self._flush_os_dns_cache()
             return True
         return False
 
@@ -162,6 +229,16 @@ class AgentRunner:
         self.store.enqueue_event(make_event_id(), ev_type, subject=subject, policy_id=self.policy.get("version"))
         if ev_type == "blocked_domain":
             self.record_alert("blocked_domain", subject=subject, detail=detail)
+            self._urgent_event_flush.set()
+
+    def _on_app_start(self, exe: str):
+        self.store.enqueue_event(
+            make_event_id(),
+            "app_start",
+            subject=exe,
+            duration_sec=0,
+            policy_id=self.policy.get("version"),
+        )
 
     def _on_app_stop(self, exe: str, duration_sec: int):
         self.store.enqueue_event(
@@ -187,18 +264,29 @@ class AgentRunner:
                 if self.path == "/status":
                     used_sec = int(runner.tracker.used_today_sec)
                     dns_p = runner.dns.bound_port
-                    dns_sys = bool(dns_p == 53 and (runner.manage_dns or sys.platform != "win32"))
+                    dns_sys = bool(dns_p == 53 and (runner._dns_system_enabled if sys.platform == "win32" else True))
+                    lock_reason = (
+                        "quota"
+                        if runner._locked_by_quota
+                        else ("schedule" if runner._locked_by_schedule else ("parent" if runner.locked else ""))
+                    )
                     body = json.dumps({
                         "used_sec": used_sec,
                         "used_min": used_sec // 60,
-                        "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
+                        "daily_limit_min": runner._effective_daily_limit_min(),
+                        "base_daily_limit_min": runner._base_daily_limit_min(),
+                        "extra_min": runner.extra_min,
                         "group_used_min": runner.apps.group_used_min(),
                         "locked": runner.locked,
-                        "lock_reason": "quota" if runner._locked_by_quota else ("parent" if runner.locked else ""),
+                        "lock_reason": lock_reason,
+                        "owner_note": runner.policy.get("owner_note", "Do phụ huynh đặt"),
                         "policy_version": runner.policy.get("version", 0),
                         "queued": len(runner.store.peek_events(200)),
                         "dns_port": dns_p,
                         "dns_system_active": dns_sys,
+                        "dns_error": runner.dns_error,
+                        "manage_dns": runner.manage_dns,
+                        "auth_revoked": bool(runner.net.auth_revoked),
                         "alerts": runner.get_recent_alerts(10),
                     }).encode()
                     self.send_response(200)
@@ -211,7 +299,7 @@ class AgentRunner:
                         rep = {
                             "offline": True,
                             "used_today": int(runner.tracker.used_today_sec // 60),
-                            "daily_limit_min": runner.policy.get("daily_limit_min", 0) + runner.extra_min,
+                            "daily_limit_min": runner._effective_daily_limit_min(),
                             "top": [],
                             "top_domains": [],
                             "week": [],
@@ -231,6 +319,13 @@ class AgentRunner:
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(json.dumps(payload).encode())
+                elif self.path == "/requests":
+                    items = runner.net.get_my_requests()
+                    payload = {"offline": items is None, "items": items or []}
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -256,6 +351,18 @@ class AgentRunner:
                     if err:
                         payload["error"] = err
                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
+                elif self.path == "/shutdown":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":true}')
+                    runner.stop_event.set()
+
+                    def _delayed_stop():
+                        time.sleep(0.1)
+                        runner.stop()
+
+                    threading.Thread(target=_delayed_stop, daemon=True).start()
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -281,23 +388,49 @@ class AgentRunner:
             if ctype == "lock":
                 self.locked = True
                 self._locked_by_quota = False
+                self._locked_by_schedule = False
+                self._schedule_override_slot = None
                 self.record_alert("locked", subject="parent_lock")
+                self._flush_os_dns_cache()
                 print("[CMD] Đã khóa máy theo lệnh phụ huynh.")
                 if self.os_lock:
                     lock_os_screen(lock_fn=self._os_lock_fn)
             elif ctype == "unlock":
                 self.locked = False
                 self._locked_by_quota = False
+                self._locked_by_schedule = False
+                now_l = dt.datetime.now()
+                if not self.apps.slot_allowed(self.policy, now_l):
+                    self._schedule_override_slot = (now_l.date().isoformat(), now_l.hour * 2 + (now_l.minute // 30))
                 print("[CMD] Đã mở khóa máy theo lệnh phụ huynh.")
             elif ctype == "add_time":
                 mins = int(cmd.get("minutes", 0))
                 self.extra_min += mins
-                total_sec = (self.policy.get("daily_limit_min", 0) + self.extra_min) * 60
+                base_lim = self._base_daily_limit_min()
+                total_sec = max(0, (base_lim + self.extra_min) * 60)
                 print(f"[CMD] Đã cộng thêm {mins} phút.")
-                if self._locked_by_quota and (total_sec <= 0 or self.tracker.used_today_sec < total_sec):
+                if self._locked_by_quota and (base_lim <= 0 or self.tracker.used_today_sec < total_sec):
                     self.locked = False
                     self._locked_by_quota = False
                     print("[CMD] Đã tự mở khóa vì đủ hạn mức mới.")
+            elif ctype == "sub_time":
+                mins = max(0, int(cmd.get("minutes", 0)))
+                base_lim = self._base_daily_limit_min()
+                self.extra_min = max(-base_lim, self.extra_min - mins) if base_lim > 0 else self.extra_min - mins
+                self.record_alert("time_reduced", subject=f"{mins}m")
+                print(f"[CMD] Đã giảm {mins} phút hôm nay.")
+                total_sec = max(0, (base_lim + self.extra_min) * 60)
+                if base_lim > 0 and self.tracker.used_today_sec >= total_sec and not self.locked:
+                    self.locked = True
+                    self._locked_by_quota = True
+                    self._locked_by_schedule = False
+                    self.record_alert("locked", subject="daily_limit")
+                    self.store.enqueue_event(
+                        make_event_id(), "locked", subject="daily_limit", policy_id=self.policy.get("version")
+                    )
+                    self._flush_os_dns_cache()
+                    if self.os_lock:
+                        lock_os_screen(lock_fn=self._os_lock_fn)
             elif ctype == "wipe_local":
                 self.store.wipe_local()
                 self.tracker.used_today_sec = 0.0
@@ -356,18 +489,35 @@ class AgentRunner:
                 self.dns.start()
                 dns_started = True
             except OSError as e:
-                print(f"[DNS] Không bind được cổng {self.dns.listen_port}: {e}")
+                self.dns_error = f"Không bind được cổng DNS {self.dns.listen_port}: {e}"
+                print(f"[DNS] {self.dns_error}")
             if self.manage_dns and dns_started:
-                self.dns_manager.enable()
+                try:
+                    self.dns_manager.enable()
+                    self._dns_system_enabled = True
+                    get_up = getattr(self.dns_manager, "get_saved_upstreams", None)
+                    if callable(get_up):
+                        saved_upstreams = get_up()
+                        if isinstance(saved_upstreams, list) and saved_upstreams:
+                            self.dns.set_upstream_servers(saved_upstreams)
+                except RuntimeError as e:
+                    self._dns_system_enabled = False
+                    self.dns_error = str(e)
+                    print(f"[DNS] Không thể bật DNS hệ thống: {e}")
             threading.Thread(target=self._ws_thread, daemon=True).start()
 
             last_hb = time.monotonic() - 60.0  # Gửi heartbeat ngay vòng lặp đầu tiên
             last_persist = time.monotonic()
+            last_urgent_flush = time.monotonic() - 10.0
             while not self.stop_event.is_set():
-                evs = self.tracker.tick(self.locked, self.policy.get("daily_limit_min", 0), self.extra_min)
+                now_local = dt.datetime.now()
+                self.enforce_schedule_lock(now_local)
+                base_lim = self._base_daily_limit_min(now_local)
+                evs = self.tracker.tick(self.locked, base_lim, self.extra_min)
                 for etype, subj in evs:
                     if etype == "day_rollover":
                         self.extra_min = 0
+                        self._schedule_override_slot = None
                         self.apps.reset_daily()
                         if self._locked_by_quota:
                             self.locked = False
@@ -377,17 +527,21 @@ class AgentRunner:
                     if etype == "locked":
                         self.locked = True
                         self._locked_by_quota = True
+                        self._locked_by_schedule = False
+                        self._flush_os_dns_cache()
                         self._persist_daily_state()
+                        if self.os_lock:
+                            lock_os_screen(lock_fn=self._os_lock_fn)
                     if etype in ("quota_warning", "locked", "clock_anomaly"):
                         self.record_alert(etype, subject=subj)
                     self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
 
+                eff_lim = max(0, base_lim + self.extra_min) if base_lim > 0 else 0
                 eff_policy = {
                     **self.policy,
-                    "daily_limit_min": self.policy.get("daily_limit_min", 0) + self.extra_min
-                    if self.policy.get("daily_limit_min", 0) > 0
-                    else 0,
+                    "daily_limit_min": eff_lim,
                 }
+                daily_exhausted = base_lim > 0 and self.tracker.used_today_sec >= eff_lim * 60
                 def _on_app_block(app, reason):
                     self.store.enqueue_event(
                         make_event_id(), "blocked_app", subject=app["exe"], policy_id=self.policy.get("version")
@@ -398,15 +552,25 @@ class AgentRunner:
                     eff_policy,
                     locked=self.locked,
                     used_today_min=int(self.tracker.used_today_sec // 60),
-                    now_local=dt.datetime.now(),
+                    now_local=now_local,
                     on_block=_on_app_block,
                     on_stop=self._on_app_stop,
+                    on_start=self._on_app_start,
+                    daily_exhausted=daily_exhausted,
                 )
 
                 now_m = time.monotonic()
                 if now_m - last_persist >= 10.0:
                     last_persist = now_m
                     self._persist_daily_state()
+
+                if self._urgent_event_flush.is_set() and now_m - last_urgent_flush >= 2.0 and now_m - last_hb >= 2.0:
+                    self._urgent_event_flush.clear()
+                    last_urgent_flush = now_m
+                    try:
+                        self.net.flush_events()
+                    except Exception:
+                        pass
 
                 if now_m - last_hb >= 20.0:
                     last_hb = now_m

@@ -1,11 +1,15 @@
 """Trình quản lý cấu hình DNS hệ thống Windows qua PowerShell script."""
 import atexit
+import ipaddress
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 from typing import Any, Callable
 
 DEFAULT_DNS_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "windows_dns.ps1"
+DEFAULT_BACKUP_PATH = Path(os.getenv("ProgramData", "C:\\ProgramData")) / "OpenGuardKids" / "dns_backup.json"
 
 
 class WindowsDNSManager:
@@ -98,6 +102,50 @@ class WindowsDNSManager:
         res = self._run_action("status")
         stdout = getattr(res, "stdout", "")
         return stdout if isinstance(stdout, str) else str(stdout or "")
+
+    def flush_cache(self) -> bool:
+        """Xóa cache DNS của Windows bằng ipconfig /flushdns (no-op ngoài Windows)."""
+        if not self._is_windows():
+            return False
+        try:
+            res = self._runner(["ipconfig.exe", "/flushdns"], check=False, capture_output=True, text=True)
+            return getattr(res, "returncode", 1) == 0
+        except Exception:
+            return False
+
+    def get_saved_upstreams(self) -> list[tuple[str, int]]:
+        """Đọc danh sách DNS IPv4 gốc từ dns_backup.json (loại bỏ loopback 127.x/::1)."""
+        bpath = Path(self.backup_path) if self.backup_path else DEFAULT_BACKUP_PATH
+        try:
+            if not bpath.is_file():
+                return []
+            data = json.loads(bpath.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return []
+        adapters = data.get("adapters") if isinstance(data, dict) else None
+        if not isinstance(adapters, list):
+            return []
+        seen: list[tuple[str, int]] = []
+        for entry in adapters:
+            if not isinstance(entry, dict):
+                continue
+            servers = entry.get("ServerAddresses") or []
+            if isinstance(servers, str):
+                servers = [servers]
+            for raw_ip in servers:
+                ip_str = str(raw_ip or "").strip()
+                if not ip_str or ip_str == "::1":
+                    continue
+                try:
+                    addr = ipaddress.IPv4Address(ip_str)
+                except ValueError:
+                    continue
+                if addr.is_loopback or addr.is_unspecified:
+                    continue
+                item = (str(addr), 53)
+                if item not in seen:
+                    seen.append(item)
+        return seen
 
     def __enter__(self) -> "WindowsDNSManager":
         self.enable()

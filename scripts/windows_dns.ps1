@@ -48,6 +48,11 @@ function Clear-LocalDnsCache {
     } catch {
         # Bỏ qua nếu cmdlet không khả dụng trên phiên bản Windows cũ
     }
+    try {
+        & ipconfig.exe /flushdns | Out-Null
+    } catch {
+        # Bỏ qua nếu ipconfig không khả dụng
+    }
 }
 
 function Set-BrowserDohPolicy {
@@ -55,7 +60,13 @@ function Set-BrowserDohPolicy {
     $policyPaths = @(
         "HKLM:\SOFTWARE\Policies\Google\Chrome",
         "HKLM:\SOFTWARE\Policies\Microsoft\Edge",
-        "HKLM:\SOFTWARE\Policies\BraveSoftware\Brave"
+        "HKLM:\SOFTWARE\Policies\BraveSoftware\Brave",
+        "HKLM:\SOFTWARE\Policies\CocCoc\Browser"
+    )
+    $managedSpecs = @(
+        @{ Name = "DnsOverHttpsMode"; Value = "off"; Marker = "OgkManagedDoh"; Type = "String" },
+        @{ Name = "BuiltInDnsClientEnabled"; Value = 0; Marker = "OgkManagedBuiltInDns"; Type = "DWord" },
+        @{ Name = "QuicAllowed"; Value = 0; Marker = "OgkManagedQuic"; Type = "DWord" }
     )
     foreach ($p in $policyPaths) {
         try {
@@ -64,22 +75,81 @@ function Set-BrowserDohPolicy {
                     New-Item -Path $p -Force | Out-Null
                 }
                 $existing = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue
-                if ($null -eq $existing -or $null -eq $existing.PSObject.Properties['DnsOverHttpsMode']) {
-                    Set-ItemProperty -LiteralPath $p -Name "DnsOverHttpsMode" -Value "off"
-                    Set-ItemProperty -LiteralPath $p -Name "OgkManagedDoh" -Value 1
+                foreach ($spec in $managedSpecs) {
+                    $hasProp = ($null -ne $existing -and $null -ne $existing.PSObject.Properties[$spec.Name])
+                    $isManaged = ($null -ne $existing -and $null -ne $existing.PSObject.Properties[$spec.Marker])
+                    if (-not $hasProp -or $isManaged) {
+                        New-ItemProperty -LiteralPath $p -Name $spec.Name -Value $spec.Value -PropertyType $spec.Type -Force | Out-Null
+                        New-ItemProperty -LiteralPath $p -Name $spec.Marker -Value 1 -PropertyType "DWord" -Force | Out-Null
+                    }
                 }
             } else {
                 if (Test-Path -LiteralPath $p) {
                     $existing = Get-ItemProperty -LiteralPath $p -ErrorAction SilentlyContinue
-                    if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['OgkManagedDoh']) {
-                        Remove-ItemProperty -LiteralPath $p -Name "DnsOverHttpsMode" -ErrorAction SilentlyContinue
-                        Remove-ItemProperty -LiteralPath $p -Name "OgkManagedDoh" -ErrorAction SilentlyContinue
+                    foreach ($spec in $managedSpecs) {
+                        if ($null -ne $existing -and $null -ne $existing.PSObject.Properties[$spec.Marker]) {
+                            Remove-ItemProperty -LiteralPath $p -Name $spec.Name -ErrorAction SilentlyContinue
+                            Remove-ItemProperty -LiteralPath $p -Name $spec.Marker -ErrorAction SilentlyContinue
+                        }
                     }
                 }
             }
         } catch {
-            # Bỏ qua nếu không thể cập nhật khóa Policy trình duyệt
+            # Bỏ qua nếu không thể cập nhật khóa Policy trình duyệt Chromium
         }
+    }
+
+    $ffPath = "HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"
+    try {
+        if ($DisableDoh) {
+            if (-not (Test-Path -LiteralPath $ffPath)) {
+                New-Item -Path $ffPath -Force | Out-Null
+            }
+            $ffExisting = Get-ItemProperty -LiteralPath $ffPath -ErrorAction SilentlyContinue
+            $ffHasEnabled = ($null -ne $ffExisting -and $null -ne $ffExisting.PSObject.Properties['Enabled'])
+            $ffManaged = ($null -ne $ffExisting -and $null -ne $ffExisting.PSObject.Properties['OgkManagedDoh'])
+            if (-not $ffHasEnabled -or $ffManaged) {
+                New-ItemProperty -LiteralPath $ffPath -Name "Enabled" -Value 0 -PropertyType "DWord" -Force | Out-Null
+                New-ItemProperty -LiteralPath $ffPath -Name "Locked" -Value 1 -PropertyType "DWord" -Force | Out-Null
+                New-ItemProperty -LiteralPath $ffPath -Name "OgkManagedDoh" -Value 1 -PropertyType "DWord" -Force | Out-Null
+            }
+        } else {
+            if (Test-Path -LiteralPath $ffPath) {
+                $ffExisting = Get-ItemProperty -LiteralPath $ffPath -ErrorAction SilentlyContinue
+                if ($null -ne $ffExisting -and $null -ne $ffExisting.PSObject.Properties['OgkManagedDoh']) {
+                    Remove-ItemProperty -LiteralPath $ffPath -Name "Enabled" -ErrorAction SilentlyContinue
+                    Remove-ItemProperty -LiteralPath $ffPath -Name "Locked" -ErrorAction SilentlyContinue
+                    Remove-ItemProperty -LiteralPath $ffPath -Name "OgkManagedDoh" -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {
+        # Bỏ qua nếu không thể cập nhật khóa Policy Firefox
+    }
+}
+
+function Set-DohFirewallRules {
+    param([bool]$EnableBlock)
+    $tcpRuleName = "OGK-Block-DoH-TCP443"
+    $udpRuleName = "OGK-Block-DoH-UDP443"
+    $dohIps = @(
+        "8.8.8.8", "8.8.4.4",
+        "1.1.1.1", "1.0.0.1",
+        "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220"
+    )
+    try {
+        Remove-NetFirewallRule -DisplayName $tcpRuleName -ErrorAction SilentlyContinue
+        Remove-NetFirewallRule -DisplayName $udpRuleName -ErrorAction SilentlyContinue
+        if ($EnableBlock) {
+            New-NetFirewallRule -DisplayName $tcpRuleName -Direction Outbound -Action Block -Protocol TCP -RemotePort 443,853 -RemoteAddress $dohIps -ErrorAction Stop | Out-Null
+            New-NetFirewallRule -DisplayName $udpRuleName -Direction Outbound -Action Block -Protocol UDP -RemotePort 443,853 -RemoteAddress $dohIps -ErrorAction Stop | Out-Null
+            Write-Host "[OGK-DNS] Đã bật Firewall chặn DoH/DoT cổng 443/853 tới các Public Resolver."
+        } else {
+            Write-Host "[OGK-DNS] Đã gỡ Firewall rule chặn DoH/DoT."
+        }
+    } catch {
+        Write-Warning "[OGK-DNS] Không thể cập nhật Firewall rule chặn DoH/DoT: $_"
     }
 }
 
@@ -100,11 +170,18 @@ function Enable-OgkDns {
             $isStatic = -not [string]::IsNullOrWhiteSpace($nameServer)
             $currentServers = @()
             if ($isStatic) {
-                $currentServers = @($nameServer -split '[,\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $currentServers = @($nameServer -split '[,\s]+' | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
+                })
+                if ($currentServers.Count -eq 0) {
+                    $isStatic = $false
+                }
             } else {
                 $dnsInfo = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
                 if ($null -ne $dnsInfo -and $null -ne $dnsInfo.ServerAddresses) {
-                    $currentServers = @($dnsInfo.ServerAddresses)
+                    $currentServers = @($dnsInfo.ServerAddresses | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $DnsAddress -and $_ -ne "127.0.0.1" -and $_ -ne "::1"
+                    })
                 }
             }
 
@@ -133,8 +210,14 @@ function Enable-OgkDns {
         Write-Host "[OGK-DNS] Đã tồn tại backup active tại $BackupPath (giữ nguyên DNS gốc)."
     }
 
+    $configuredCount = 0
     foreach ($adapter in $adapters) {
-        Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($DnsAddress)
+        try {
+            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($DnsAddress) -ErrorAction Stop
+            $configuredCount++
+        } catch {
+            Write-Warning "[OGK-DNS] Không đặt được IPv4 DNS cho adapter '$($adapter.Name)': $_"
+        }
         try {
             Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @("::1") -ErrorAction SilentlyContinue
         } catch {
@@ -142,7 +225,11 @@ function Enable-OgkDns {
         }
         Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress (IPv6 -> ::1)"
     }
+    if ($configuredCount -eq 0) {
+        throw "Không thể cấu hình DNS 127.0.0.1 cho bất kỳ network adapter nào đang Up."
+    }
     Set-BrowserDohPolicy -DisableDoh $true
+    Set-DohFirewallRules -EnableBlock $true
     Clear-LocalDnsCache
 }
 
@@ -211,6 +298,7 @@ function Restore-OgkDns {
     }
 
     Set-BrowserDohPolicy -DisableDoh $false
+    Set-DohFirewallRules -EnableBlock $false
     Clear-LocalDnsCache
 }
 

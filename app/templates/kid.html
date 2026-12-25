@@ -27,7 +27,7 @@
 {% if m in msgs %}<p class="{{ 'note' if msgs[m][0] == 'ok' else 'err' }}" role="status">{{ msgs[m][1] }}</p>{% endif %}
 
 <div class="card"><p class="mute small">Hôm nay em đã dùng</p>
- <p class="num">{{ st.used_today|hm }} <small>/ {{ limit|hm }}{% if extra %} · đã gồm {{ extra }} phút phụ huynh cộng thêm{% endif %}</small></p>
+ <p class="num">{{ st.used_today|hm }} <small>/ {{ limit|hm }}{% if extra > 0 %} · đã gồm {{ extra }} phút phụ huynh cộng thêm{% elif extra < 0 %} · đã giảm {{ -extra }} phút hôm nay{% endif %}</small></p>
  <div class="meter"><i style="width:{{ [st.used_today * 100 // (limit or 1), 100]|min }}%"></i></div></div>
 
 <div class="card"><h2>Giờ được phép hôm nay</h2>
@@ -37,7 +37,7 @@
  <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}</div>
 
 {% if notes %}<div class="card"><h2>Thông báo từ phụ huynh</h2>
-{% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
+{% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh đã giảm " ~ n.minutes ~ " phút" if n.type == "sub_time" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 
 <div class="card"><h2>Gửi yêu cầu cho phụ huynh</h2>
  <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="more_time">

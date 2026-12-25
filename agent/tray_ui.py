@@ -1,9 +1,13 @@
 """Giao diện khay hệ thống & màn hình minh bạch cho trẻ (NT1, NT3, NT4, NT5)."""
 import argparse
+import ctypes
 import ntpath
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
+import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from urllib.parse import urlparse
@@ -11,6 +15,12 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, LOCAL_IPC_PORT
 from .local_store import LocalStore
+from .win_lock import (
+    KeyboardLockBlocker,
+    get_virtual_screen_rect,
+    is_window_on_current_desktop,
+    pin_window_all_virtual_desktops,
+)
 
 _SUBJ_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
@@ -66,9 +76,13 @@ def format_alert_message(alert: dict) -> str:
     prefix = f"[{ts}] " if ts else ""
     if kind == "quota_warning":
         return f"{prefix}Sắp hết thời gian dùng máy hôm nay (mốc {subj})."
+    if kind == "time_reduced":
+        return f"{prefix}Phụ huynh đã giảm {subj} thời gian dùng máy hôm nay."
     if kind == "locked":
         if subj == "parent_lock":
             return f"{prefix}Phụ huynh đã tạm khóa máy từ xa."
+        if subj == "schedule":
+            return f"{prefix}Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần."
         return f"{prefix}Đã hết thời gian dùng máy hôm nay. Em có thể bấm «Xin thêm giờ»."
     if kind == "blocked_domain":
         reason = f" ({detail})" if detail else ""
@@ -81,11 +95,67 @@ def format_alert_message(alert: dict) -> str:
     return f"{prefix}{kind}: {subj}"
 
 
+def explain_block_reason(kind: str, detail: str, owner_note: str = "Do phụ huynh đặt") -> str:
+    """Giải thích dễ hiểu cho học sinh lý do bị chặn và ai đặt luật (NT4)."""
+    d = (detail or "").strip()
+    reason_map = {
+        "disabled": "Ứng dụng này hiện đang bị tắt trong danh sách quản lý.",
+        "schedule_closed": "Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần.",
+        "daily_limit": "Em đã dùng hết thời gian cho phép hôm nay.",
+        "group_closed": "Hiện đang ngoài khung giờ được phép của nhóm ứng dụng này.",
+        "group_limit": "Em đã dùng hết số phút cho phép của nhóm này hôm nay.",
+        "parent_block": "Trang web này nằm trong danh sách chặn thủ công.",
+        "doh_endpoint": "Đây là máy chủ DNS mã hóa (DoH) bị chặn để giữ bộ lọc web hoạt động.",
+        "device_locked": "Máy tính hiện đang bị khóa nên chỉ mở được các trang học tập/khẩn cấp.",
+        "social": "Nhóm Mạng xã hội đang được đặt ở chế độ chặn.",
+        "games": "Nhóm Trò chơi đang được đặt ở chế độ chặn.",
+        "entertainment": "Nhóm Giải trí đang được đặt ở chế độ chặn.",
+        "inappropriate": "Trang web thuộc nhóm nội dung không phù hợp lứa tuổi.",
+    }
+    if d in reason_map:
+        desc = reason_map[d]
+    elif d.endswith("_limit"):
+        desc = "Đã hết thời gian hoặc ngoài khung giờ Giải trí nên trang thuộc nhóm hạn chế tạm bị chặn."
+    elif kind == "blocked_app":
+        desc = "Ứng dụng này hiện chưa được phép mở theo luật đang áp dụng."
+    else:
+        desc = "Trang web này hiện chưa được phép truy cập theo luật đang áp dụng."
+    owner = (owner_note or "Do phụ huynh đặt").strip()
+    return f"{desc}\nNgười đặt luật: {owner}"
+
+
+def format_requests_text(items: list[dict], offline: bool = False) -> str:
+    if offline:
+        return "Không tải được danh sách yêu cầu vì máy đang ngoại tuyến."
+    if not items:
+        return "Em chưa gửi yêu cầu nào. Có thể bấm «Xin thêm giờ», «Xin mở ứng dụng» hoặc «Trang bị chặn nhầm?»."
+    status_map = {"approved": "ĐÃ DUYỆT", "pending": "ĐANG CHỜ", "denied": "CHƯA DUYỆT"}
+    lines = []
+    for it in items:
+        st = status_map.get(it.get("status", ""), str(it.get("status", "")).upper())
+        ts = str(it.get("created_at", ""))[:16].replace("T", " ")
+        kind = it.get("kind", "")
+        if kind == "more_time":
+            label = f"Xin thêm {it.get('minutes', 0)} phút"
+        elif kind == "unblock_domain":
+            label = f"Xin mở trang {it.get('subject', '')}"
+        else:
+            label = f"Xin mở ứng dụng {it.get('subject', '')}"
+        reason = f" — “{it.get('reason')}”" if it.get("reason") else ""
+        lines.append(f"[{st}] {label} ({ts}){reason}")
+    return "\n".join(lines)
+
+
 def format_lock_screen_copy(lock_reason: str, used_min: int, daily_limit_min: int) -> tuple[str, str]:
     if lock_reason == "parent":
         return (
             "MÁY ĐANG TẠM KHÓA",
             "Phụ huynh đã tạm khóa máy tính từ xa.\nMàn hình sẽ tự mở lại ngay khi phụ huynh bấm «Mở khóa».",
+        )
+    if lock_reason == "schedule":
+        return (
+            "NGOÀI KHUNG GIỜ CHO PHÉP",
+            "Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần.\nEm có thể bấm «Xin thêm giờ» để gửi lời nhắn cho bố mẹ.",
         )
     return (
         "ĐÃ HẾT THỜI GIAN HÔM NAY",
@@ -149,15 +219,23 @@ class TrayApp:
         self._last_alert_id = 0
         self._last_blocked: dict | None = None
         self._lock_win: tk.Toplevel | None = None
+        self._lock_maintain_job: str | None = None
         self._dialog_open = False
+        self._kbd_blocker = KeyboardLockBlocker()
+        self._block_popup: tk.Toplevel | None = None
+        self._block_popup_cooldown: dict[tuple[str, str], float] = {}
+        self._owner_note = "Do phụ huynh đặt"
         self._refresh_headers()
 
         self.root = tk.Tk()
         self.root.title("Người Bạn Đồng Hành — Máy của em")
-        self.root.geometry("540x500")
+        self.root.geometry("560x540")
         self.status_var = tk.StringVar(value="Đang kết nối với dịch vụ...")
         self.info_var = tk.StringVar(value="")
-        self.alert_var = tk.StringVar(value="")
+        self.alert_var = tk.StringVar(value="Người Bạn Đồng Hành đã khởi động — hiển thị minh bạch cho em.")
+        self.dns_warn_var = tk.StringVar(value="")
+        self._quota_pct_var = tk.DoubleVar(value=0.0)
+        self._quota_bar_label_var = tk.StringVar(value="")
         self._lock_title_var = tk.StringVar(value="")
         self._lock_desc_var = tk.StringVar(value="")
         self._lock_usage_var = tk.StringVar(value="")
@@ -188,6 +266,42 @@ class TrayApp:
 
         tk.Label(tab_home, textvariable=self.info_var, justify="left", wraplength=490).pack(pady=4, padx=10)
 
+        self.dns_warn_frame = tk.Frame(tab_home, bg="#fee2e2", padx=8, pady=6)
+        tk.Label(
+            self.dns_warn_frame,
+            textvariable=self.dns_warn_var,
+            bg="#fee2e2",
+            fg="#991b1b",
+            justify="left",
+            wraplength=330,
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            self.dns_warn_frame,
+            text="Bật chặn web (Admin)",
+            command=self.request_admin_web_filter,
+            bg="#b91c1c",
+            fg="white",
+            padx=8,
+        ).pack(side="right", padx=(6, 0))
+
+        self.auth_warn_frame = tk.Frame(tab_home, bg="#fee2e2", padx=8, pady=6)
+        tk.Label(
+            self.auth_warn_frame,
+            text="Thiết bị đã bị thu hồi hoặc mất hiệu lực ghép đôi. Vui lòng ghép đôi lại bằng mã 8 ký tự mới.",
+            bg="#fee2e2",
+            fg="#991b1b",
+            justify="left",
+            wraplength=330,
+        ).pack(side="left", fill="x", expand=True)
+        tk.Button(
+            self.auth_warn_frame,
+            text="Ghép đôi lại",
+            command=self.re_enroll_device,
+            bg="#b91c1c",
+            fg="white",
+            padx=8,
+        ).pack(side="right", padx=(6, 0))
+
         self.alert_frame = tk.Frame(tab_home, bg="#fef3c7", padx=8, pady=6)
         self.alert_label = tk.Label(
             self.alert_frame, textvariable=self.alert_var, bg="#fef3c7", fg="#92400e", justify="left", wraplength=360
@@ -205,10 +319,14 @@ class TrayApp:
         tk.Button(btn_frame, text="Xin mở ứng dụng", command=self.ask_open_app, padx=10).pack(side="left", padx=5)
         tk.Button(btn_frame, text="Trang bị chặn nhầm?", command=self.ask_unblock, padx=10).pack(side="left", padx=5)
 
-        # Tab 2: Báo cáo của em (NT5)
+        # Tab 2: Hôm nay em đã dùng gì (F3, NT5)
         tab_report = tk.Frame(self.tabs)
-        self.tabs.add(tab_report, text="Báo cáo của em")
-        tk.Button(tab_report, text="Làm mới báo cáo", command=self.refresh_report, padx=8).pack(anchor="e", padx=10, pady=6)
+        self.tabs.add(tab_report, text="Hôm nay em đã dùng gì")
+        bar_box = tk.Frame(tab_report)
+        bar_box.pack(fill="x", padx=10, pady=(8, 4))
+        tk.Label(bar_box, textvariable=self._quota_bar_label_var, anchor="w", font=("Segoe UI", 9, "bold")).pack(fill="x")
+        ttk.Progressbar(bar_box, variable=self._quota_pct_var, maximum=100.0).pack(fill="x", pady=(2, 0))
+        tk.Button(tab_report, text="Làm mới báo cáo", command=self.refresh_report, padx=8).pack(anchor="e", padx=10, pady=4)
         self.report_text = tk.Text(tab_report, wrap="word", state="disabled", font=("Segoe UI", 9))
         self.report_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -219,7 +337,15 @@ class TrayApp:
         self.audit_text = tk.Text(tab_audit, wrap="word", state="disabled", font=("Segoe UI", 9))
         self.audit_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
+        # Tab 4: Yêu cầu của em (NT3)
+        tab_reqs = tk.Frame(self.tabs)
+        self.tabs.add(tab_reqs, text="Yêu cầu của em")
+        tk.Button(tab_reqs, text="Làm mới yêu cầu", command=self.refresh_requests, padx=8).pack(anchor="e", padx=10, pady=6)
+        self.requests_text = tk.Text(tab_reqs, wrap="word", state="disabled", font=("Segoe UI", 9))
+        self.requests_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.alert_frame.pack(fill="x", padx=10, pady=6)
         self._poll()
 
     def _set_text(self, widget: tk.Text, content: str):
@@ -234,6 +360,8 @@ class TrayApp:
             self.refresh_report()
         elif idx == 2:
             self.refresh_audit()
+        elif idx == 3:
+            self.refresh_requests()
 
     def _refresh_headers(self):
         tok = resolve_ipc_token(self._explicit_token, self.data_dir)
@@ -265,6 +393,66 @@ class TrayApp:
             raise RuntimeError(err or f"Không gửi được yêu cầu (mã HTTP {r.status_code}).")
         return r
 
+    def _show_block_popup(self, alert: dict):
+        """Popup nổi giải thích rõ lý do chặn + người đặt luật + nút Xin mở ngay (NT4)."""
+        kind = alert.get("kind", "")
+        subj = alert.get("subject", "")
+        detail = alert.get("detail", "")
+        if not subj or self._lock_win is not None:
+            return
+        now_m = time.monotonic()
+        key = (kind, subj)
+        if now_m - self._block_popup_cooldown.get(key, -100.0) < 30.0:
+            return
+        self._block_popup_cooldown[key] = now_m
+        self._last_blocked = alert
+
+        if self._block_popup is not None:
+            try:
+                if self._block_popup.winfo_exists():
+                    self._block_popup.destroy()
+            except Exception:
+                pass
+
+        pop = tk.Toplevel(self.root)
+        pop.title("Giải thích lý do chặn")
+        pop.configure(bg="#fef3c7")
+        pop.attributes("-topmost", True)
+        pop.resizable(False, False)
+        sw = pop.winfo_screenwidth()
+        sh = pop.winfo_screenheight()
+        pop.geometry(f"390x195+{max(10, sw - 410)}+{max(10, sh - 255)}")
+
+        title_txt = f"Ứng dụng «{subj}» vừa bị chặn" if kind == "blocked_app" else f"Trang «{subj}» vừa bị chặn"
+        tk.Label(pop, text=title_txt, bg="#fef3c7", fg="#92400e", font=("Segoe UI", 10, "bold"), wraplength=360).pack(
+            anchor="w", padx=12, pady=(10, 4)
+        )
+        tk.Label(
+            pop,
+            text=explain_block_reason(kind, detail, self._owner_note),
+            bg="#fef3c7",
+            fg="#78350f",
+            justify="left",
+            wraplength=360,
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", padx=12, pady=(0, 10))
+
+        btn_row = tk.Frame(pop, bg="#fef3c7")
+        btn_row.pack(fill="x", padx=12, pady=(0, 10))
+
+        def _req_open():
+            try:
+                pop.destroy()
+            except Exception:
+                pass
+            self.ask_quick_unblock()
+
+        tk.Button(btn_row, text="Xin mở ngay", command=_req_open, bg="#b45309", fg="white", padx=10).pack(side="left")
+        tk.Button(btn_row, text="Đã hiểu", command=pop.destroy, padx=10).pack(side="right")
+
+        self._block_popup = pop
+        pop.after(10000, lambda: pop.destroy() if pop.winfo_exists() else None)
+
     def _handle_alerts(self, alerts: list[dict]):
         new_alerts = [a for a in alerts if int(a.get("id", 0)) > self._last_alert_id]
         if not new_alerts:
@@ -282,23 +470,42 @@ class TrayApp:
         for a in new_alerts:
             if a.get("kind") == "quota_warning":
                 messagebox.showwarning("Thông báo thời gian", format_alert_message(a))
+            elif a.get("kind") in ("blocked_app", "blocked_domain"):
+                self._show_block_popup(a)
 
-    def _show_lock_screen(self, lock_reason: str, used: int, lim: int):
-        headline, detail = format_lock_screen_copy(lock_reason, used, lim)
-        self._lock_title_var.set(headline)
-        self._lock_desc_var.set(detail)
-        self._lock_usage_var.set(f"Hôm nay: {used} / {lim} phút")
-
-        if self._lock_win is not None and self._lock_win.winfo_exists():
-            if not self._dialog_open:
+    def _maintain_lock_window(self):
+        if self._lock_win is None or not self._lock_win.winfo_exists():
+            self._lock_maintain_job = None
+            return
+        if not self._dialog_open:
+            try:
+                hwnd = self._lock_win.winfo_id()
+                if sys.platform == "win32" and not is_window_on_current_desktop(hwnd):
+                    # Nếu bé vuốt touchpad chuyển Virtual Desktop -> tạo lại ngay trên desktop hiện tại
+                    self._lock_win.destroy()
+                    self._lock_win = None
+                    self._lock_maintain_job = None
+                    self._create_lock_window()
+                    return
+                if sys.platform == "win32":
+                    pin_window_all_virtual_desktops(hwnd)
                 self._lock_win.lift()
                 self._lock_win.attributes("-topmost", True)
-            return
+            except Exception:
+                pass
+        self._lock_maintain_job = self.root.after(250, self._maintain_lock_window)
 
+    def _create_lock_window(self):
         win = tk.Toplevel(self.root)
         win.title("Người Bạn Đồng Hành — Màn hình khóa")
         win.configure(bg="#0f172a")
-        win.attributes("-fullscreen", True)
+        vrect = get_virtual_screen_rect()
+        if sys.platform == "win32" and vrect is not None:
+            vx, vy, vw, vh = vrect
+            win.overrideredirect(True)
+            win.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        else:
+            win.attributes("-fullscreen", True)
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", lambda: None)
         win.bind("<Alt-F4>", lambda _e: "break")
@@ -324,11 +531,42 @@ class TrayApp:
             bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=10,
         ).pack()
 
+        win.update_idletasks()
+        if sys.platform == "win32":
+            pin_window_all_virtual_desktops(win.winfo_id())
         win.lift()
         win.focus_force()
         self._lock_win = win
+        if self._lock_maintain_job is not None:
+            try:
+                self.root.after_cancel(self._lock_maintain_job)
+            except Exception:
+                pass
+        self._lock_maintain_job = self.root.after(250, self._maintain_lock_window)
+
+    def _show_lock_screen(self, lock_reason: str, used: int, lim: int):
+        headline, detail = format_lock_screen_copy(lock_reason, used, lim)
+        self._lock_title_var.set(headline)
+        self._lock_desc_var.set(detail)
+        self._lock_usage_var.set(f"Hôm nay: {used} / {lim} phút")
+        self._kbd_blocker.start()
+
+        if self._lock_win is not None and self._lock_win.winfo_exists():
+            if not self._dialog_open:
+                self._lock_win.lift()
+                self._lock_win.attributes("-topmost", True)
+            return
+
+        self._create_lock_window()
 
     def _hide_lock_screen(self):
+        if self._lock_maintain_job is not None:
+            try:
+                self.root.after_cancel(self._lock_maintain_job)
+            except Exception:
+                pass
+            self._lock_maintain_job = None
+        self._kbd_blocker.stop()
         if self._lock_win is not None:
             try:
                 if self._lock_win.winfo_exists():
@@ -345,12 +583,27 @@ class TrayApp:
                 used_sec = int(d.get("used_sec", int(d.get("used_min", 0)) * 60))
                 used = used_sec // 60
                 sec_rem = used_sec % 60
-                lim = d.get("daily_limit_min", 0)
+                lim = int(d.get("daily_limit_min", 0))
+                self._owner_note = str(d.get("owner_note") or "Do phụ huynh đặt")
+                if lim > 0:
+                    self._quota_pct_var.set(min(100.0, (used / lim) * 100.0))
+                    self._quota_bar_label_var.set(f"Hôm nay em đã dùng {used} / {lim} phút")
+                else:
+                    self._quota_pct_var.set(0.0)
+                    self._quota_bar_label_var.set(f"Hôm nay em đã dùng {used} phút")
                 locked = bool(d.get("locked", False))
                 lock_reason = d.get("lock_reason") or ("parent" if locked else "")
-                self.status_var.set(
-                    "ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used}p {sec_rem:02d}s / {lim} phút"
-                )
+                auth_revoked = bool(d.get("auth_revoked", False))
+                if auth_revoked:
+                    self.status_var.set("THIẾT BỊ ĐÃ BỊ THU HỒI — CẦN GHÉP ĐÔI LẠI")
+                    if not self.auth_warn_frame.winfo_ismapped():
+                        self.auth_warn_frame.pack(fill="x", padx=10, pady=(2, 4))
+                else:
+                    if self.auth_warn_frame.winfo_ismapped():
+                        self.auth_warn_frame.pack_forget()
+                    self.status_var.set(
+                        "ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used}p {sec_rem:02d}s / {lim} phút"
+                    )
                 dns_sys = d.get("dns_system_active", False)
                 dns_line = (
                     "Lọc web trình duyệt: Đang bật (DNS 127.0.0.1:53)"
@@ -360,6 +613,19 @@ class TrayApp:
                 self.info_var.set(
                     f"Phiên bản luật: v{d.get('policy_version', 0)} · Hàng đợi sự kiện: {d.get('queued', 0)}\n{dns_line}"
                 )
+                if sys.platform == "win32" and not dns_sys:
+                    err_txt = str(d.get("dns_error") or "").strip()
+                    warn_msg = (
+                        f"Chặn web chưa hoạt động: {err_txt}"
+                        if err_txt
+                        else "Chặn web chưa bật trên Windows (cần quyền Administrator để mở DNS cổng 53)."
+                    )
+                    self.dns_warn_var.set(warn_msg)
+                    if not self.dns_warn_frame.winfo_ismapped():
+                        self.dns_warn_frame.pack(fill="x", padx=10, pady=(2, 4))
+                else:
+                    if self.dns_warn_frame.winfo_ismapped():
+                        self.dns_warn_frame.pack_forget()
                 self._handle_alerts(d.get("alerts") or [])
                 if locked:
                     self._show_lock_screen(lock_reason, used, lim)
@@ -391,6 +657,42 @@ class TrayApp:
                 self._set_text(self.audit_text, f"Không tải được nhật ký (mã {r.status_code}).")
         except Exception as e:
             self._set_text(self.audit_text, f"Lỗi kết nối Service cục bộ: {e}")
+
+    def refresh_requests(self):
+        try:
+            r = self._ipc_get("/requests")
+            if r.status_code == 200:
+                d = r.json()
+                self._set_text(self.requests_text, format_requests_text(d.get("items") or [], offline=bool(d.get("offline"))))
+            else:
+                self._set_text(self.requests_text, f"Không tải được danh sách yêu cầu (mã {r.status_code}).")
+        except Exception as e:
+            self._set_text(self.requests_text, f"Lỗi kết nối Service cục bộ: {e}")
+
+    def request_admin_web_filter(self):
+        if sys.platform != "win32":
+            messagebox.showinfo("Không hỗ trợ", "Chức năng nâng quyền UAC chỉ áp dụng trên Windows.")
+            return
+        params = f'-m agent.start --elevate --data-dir "{self.data_dir.resolve()}"'
+        try:
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path.cwd()), 1)
+        except Exception as e:
+            messagebox.showerror("Lỗi", f"Không thể yêu cầu quyền Administrator: {e}")
+            return
+        if rc > 32:
+            self.root.after(500, self.root.destroy)
+        else:
+            messagebox.showwarning("Đã hủy", "Bạn chưa cấp quyền Administrator nên chặn web chưa được bật.")
+
+    def re_enroll_device(self):
+        try:
+            subprocess.Popen(
+                [sys.executable, "-m", "agent.start", "--re-enroll", "--data-dir", str(self.data_dir.resolve())],
+                cwd=str(Path.cwd()),
+            )
+            self.root.after(300, self.root.destroy)
+        except Exception as e:
+            messagebox.showerror("Lỗi", f"Không mở được màn hình ghép đôi lại: {e}")
 
     def ask_quick_unblock(self):
         if not self._last_blocked:
@@ -470,7 +772,10 @@ class TrayApp:
             messagebox.showerror("Không gửi được", str(e))
 
     def run(self):
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._kbd_blocker.stop()
 
 
 def main():

@@ -22,7 +22,7 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .local_store import LocalStore
-from .net_client import AgentNetClient
+from .net_client import AgentNetClient, current_machine_fingerprint
 from .service import AgentRunner
 from .tray_ui import TrayApp, resolve_ipc_token
 
@@ -41,12 +41,19 @@ def _is_writable_dir(path: Path) -> bool:
 
 
 def resolve_data_dir(explicit_dir: str = "") -> Path:
-    """Ưu tiên: --data-dir -> OGK_AGENT_DIR -> %ProgramData%\\OpenGuardKids (Win Admin) -> ./agent_data."""
+    """Ưu tiên: --data-dir -> OGK_AGENT_DIR -> ./agent_data (nếu đã tồn tại) -> %ProgramData%\\OpenGuardKids (Win Admin) -> ./agent_data."""
     if explicit_dir and explicit_dir.strip():
         return Path(explicit_dir.strip())
     if env_dir := os.getenv("OGK_AGENT_DIR", "").strip():
         return Path(env_dir)
     if sys.platform == "win32" and _is_writable_dir(DEFAULT_DATA_DIR):
+        cwd_data = Path.cwd() / "agent_data"
+        if (
+            (cwd_data / "agent.db").exists()
+            and is_enrolled(cwd_data, auto_clear_foreign=False)[0]
+            and not (DEFAULT_DATA_DIR / "agent.db").exists()
+        ):
+            return cwd_data
         return DEFAULT_DATA_DIR
     return Path.cwd() / "agent_data"
 
@@ -83,20 +90,29 @@ def pick_dns_port(requested_port: int | None = None) -> int:
     return 0
 
 
-def check_ipc_state(ipc_port: int, data_dir: Path) -> str:
-    """Trả về 'running' (cùng ipc_token), 'foreign' (cổng đã có tiến trình khác token), hoặc 'down'."""
+def get_ipc_status(ipc_port: int, data_dir: Path) -> tuple[str, dict]:
+    """Trả về ('running', status_dict), ('foreign', {}), hoặc ('down', {})."""
     tok = resolve_ipc_token(data_dir=data_dir)
     headers = {"X-IPC-Token": tok} if tok else {}
     try:
         with httpx.Client(trust_env=False, timeout=1.0) as cli:
             r = cli.get(f"http://127.0.0.1:{ipc_port}/status", headers=headers)
         if r.status_code == 200:
-            return "running"
+            try:
+                return "running", r.json()
+            except Exception:
+                return "running", {}
         if r.status_code == 403:
-            return "foreign"
-        return "foreign"
+            return "foreign", {}
+        return "foreign", {}
     except httpx.RequestError:
-        return "down"
+        return "down", {}
+
+
+def check_ipc_state(ipc_port: int, data_dir: Path) -> str:
+    """Trả về 'running' (cùng ipc_token), 'foreign' (cổng đã có tiến trình khác token), hoặc 'down'."""
+    state, _info = get_ipc_status(ipc_port, data_dir)
+    return state
 
 
 def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
@@ -104,8 +120,32 @@ def is_ipc_running(ipc_port: int, data_dir: Path) -> bool:
     return check_ipc_state(ipc_port, data_dir) == "running"
 
 
-def is_enrolled(data_dir: Path) -> tuple[bool, str]:
-    """Trả về (đã_ghép_đôi, server_url_đã_lưu)."""
+def shutdown_ipc_runner(ipc_port: int, data_dir: Path, wait_sec: float = 3.0) -> bool:
+    """Gửi lệnh /shutdown qua IPC cục bộ để nhường cổng cho tiến trình Administrator mới."""
+    tok = resolve_ipc_token(data_dir=data_dir)
+    if not tok:
+        return False
+    try:
+        with httpx.Client(trust_env=False, timeout=2.0) as cli:
+            r = cli.post(f"http://127.0.0.1:{ipc_port}/shutdown", headers={"X-IPC-Token": tok}, json={})
+        if r.status_code != 200:
+            return False
+    except httpx.RequestError:
+        return False
+    deadline = time.monotonic() + wait_sec
+    while time.monotonic() < deadline:
+        if check_ipc_state(ipc_port, data_dir) == "down":
+            return True
+        time.sleep(0.1)
+    return check_ipc_state(ipc_port, data_dir) == "down"
+
+
+def is_enrolled(
+    data_dir: Path,
+    expected_machine_fp: str | None = None,
+    auto_clear_foreign: bool = True,
+) -> tuple[bool, str]:
+    """Trả về (đã_ghép_đôi_đúng_máy, server_url_đã_lưu). Tự xóa phiên nếu agent.db bị chép từ máy khác."""
     db_path = data_dir / "agent.db"
     if not db_path.exists():
         return False, ""
@@ -113,7 +153,31 @@ def is_enrolled(data_dir: Path) -> tuple[bool, str]:
     try:
         tok = store.get_kv("access_token")
         srv = store.get_kv("server_url")
-        return bool(tok), srv
+        if not tok:
+            return False, srv
+        saved_mfp = store.get_kv("machine_fp")
+        cur_mfp = expected_machine_fp if expected_machine_fp is not None else current_machine_fingerprint()
+        if saved_mfp != cur_mfp:
+            if auto_clear_foreign:
+                store.clear_enrollment(keep_server_url=True)
+            return False, srv
+        return True, srv
+    finally:
+        store.close()
+
+
+def verify_enrollment_online(data_dir: Path, server_url: str, client_factory=None) -> bool:
+    """Xác minh token với Server trước khi chạy. Nếu bị thu hồi (401) thì xóa phiên cũ; nếu offline thì giữ nguyên."""
+    db_path = data_dir / "agent.db"
+    if not db_path.exists():
+        return False
+    store = LocalStore(db_path)
+    try:
+        net = client_factory(server_url, store) if client_factory else AgentNetClient(server_url, store)
+        if net.check_session_status() == "revoked":
+            store.clear_enrollment(keep_server_url=True)
+            return False
+        return True
     finally:
         store.close()
 
@@ -141,7 +205,7 @@ def enroll_device(
     try:
         net = client_factory(clean_url, store) if client_factory else AgentNetClient(clean_url, store)
         name = device_name.strip() or socket.gethostname() or "Máy của bé"
-        res = net.enroll(clean_code, fingerprint=f"{sys.platform}-{socket.gethostname()}", name=name)
+        res = net.enroll(clean_code, fingerprint=current_machine_fingerprint(), name=name)
         child_name = res.get("child_name", "")
         device_id = res.get("device_id", "")
         return True, f"Đã ghép đôi thành công với hồ sơ {child_name} (máy #{device_id})."
@@ -270,25 +334,67 @@ def main():
     p.add_argument("--manage-dns", action="store_true", help="Tự động trỏ DNS Windows về 127.0.0.1")
     p.add_argument("--no-manage-dns", action="store_true", help="Không tự đổi DNS hệ thống Windows kể cả khi chạy quyền Admin")
     p.add_argument("--elevate", action="store_true", help="Tự mở hộp thoại UAC xin quyền Administrator trên Windows để lọc web cổng 53")
+    p.add_argument("--no-elevate", action="store_true", help="Không tự xin quyền Administrator trên Windows")
     p.add_argument("--os-lock", action="store_true", help="Khóa luôn phiên Windows (LockWorkStation) khi phụ huynh bấm khóa máy")
     p.add_argument("--no-gui", action="store_true", help="Chỉ chạy console, không mở cửa sổ Tkinter")
     p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
+    p.add_argument("--re-enroll", action="store_true", help="Xóa phiên ghép đôi cũ để nhập mã 8 ký tự mới")
     args = p.parse_args()
 
-    if args.elevate and sys.platform == "win32" and not _is_admin():
-        forwarded = [a for a in sys.argv[1:] if a != "--elevate"]
-        params = " ".join(["-m", "agent.start"] + [f'"{a}"' if " " in a else a for a in forwarded])
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path.cwd()), 1)
-        if rc <= 32:
-            print("[OGK] Không thể nâng quyền Administrator qua UAC.", file=sys.stderr)
-            sys.exit(1)
-        return
-
     data_dir = resolve_data_dir(args.data_dir)
+    use_gui = (not args.no_gui) and _has_gui_display()
+
+    if sys.platform == "win32" and not _is_admin():
+        want_auto_elevate = (
+            not args.elevate
+            and not args.no_elevate
+            and os.getenv("OGK_NO_ELEVATE") != "1"
+            and not args.tray_only
+            and not args.enroll
+            and args.dns_port is None
+            and not args.no_manage_dns
+            and use_gui
+        )
+        if args.elevate or want_auto_elevate:
+            forwarded = [a for a in sys.argv[1:] if a != "--elevate"]
+            if "--no-elevate" not in forwarded:
+                forwarded.append("--no-elevate")
+            if "--data-dir" not in forwarded:
+                forwarded.extend(["--data-dir", str(data_dir.resolve())])
+            params = " ".join(["-m", "agent.start"] + [f'"{a}"' if " " in a else a for a in forwarded])
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(Path.cwd()), 1)
+            if rc > 32:
+                return
+            if args.elevate:
+                print("[OGK] Không thể nâng quyền Administrator qua UAC.", file=sys.stderr)
+                sys.exit(1)
+            print(
+                "[OGK] Đã từ chối hộp thoại UAC — tiếp tục chạy không có quyền Administrator "
+                "(lọc web trên trình duyệt chưa được bật).",
+                file=sys.stderr,
+            )
+
     data_dir.mkdir(parents=True, exist_ok=True)
+    if args.re_enroll:
+        if check_ipc_state(args.ipc_port, data_dir) == "running":
+            shutdown_ipc_runner(args.ipc_port, data_dir)
+        db_path = data_dir / "agent.db"
+        if db_path.exists():
+            st = LocalStore(db_path)
+            try:
+                st.clear_enrollment(keep_server_url=True)
+            finally:
+                st.close()
     enrolled, saved_server = is_enrolled(data_dir)
     server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
-    use_gui = (not args.no_gui) and _has_gui_display()
+    if enrolled and not args.enroll and not args.tray_only:
+        if not verify_enrollment_online(data_dir, server_url):
+            print(
+                "[OGK] Phiên ghép đôi cũ đã bị thu hồi hoặc Server đã đặt lại CSDL — vui lòng nhập mã ghép đôi mới.",
+                file=sys.stderr,
+            )
+            enrolled = False
+            server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
 
     if args.enroll:
         agreed = args.agree
@@ -309,7 +415,17 @@ def main():
         enrolled, saved_server = is_enrolled(data_dir)
         server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
 
-    ipc_state = check_ipc_state(args.ipc_port, data_dir)
+    ipc_state, status_info = get_ipc_status(args.ipc_port, data_dir)
+    if (
+        ipc_state == "running"
+        and not args.tray_only
+        and _is_admin()
+        and args.dns_port in (None, 53)
+        and not status_info.get("dns_system_active", False)
+    ):
+        print("[OGK] Phát hiện tiến trình Agent cũ chưa bật DNS hệ thống — đang nâng cấp sang chế độ Administrator (cổng 53)...")
+        shutdown_ipc_runner(args.ipc_port, data_dir)
+        ipc_state, status_info = get_ipc_status(args.ipc_port, data_dir)
     if ipc_state == "running" or args.tray_only:
         if not use_gui:
             print("[OGK] Dịch vụ Agent đang chạy sẵn trên cổng IPC.")

@@ -83,6 +83,7 @@ class AppController:
         used_today_min: int = 0,
         group_used_min: dict[str, int] | None = None,
         now_local: dt.datetime | None = None,
+        daily_exhausted: bool = False,
     ) -> tuple[bool, str, dict | None]:
         """Trả về (allowed, reason_code, matched_app)."""
         now_local = now_local or dt.datetime.now()
@@ -97,7 +98,7 @@ class AppController:
         if not self.slot_allowed(policy, now_local):
             return False, "schedule_closed", app
         daily_lim = policy.get("daily_limit_min", 0)
-        if daily_lim > 0 and used_today_min >= daily_lim:
+        if daily_exhausted or (daily_lim > 0 and used_today_min >= daily_lim):
             return False, "daily_limit", app
         grp = policy.get("groups", {}).get(app.get("group", ""))
         if grp:
@@ -115,6 +116,7 @@ class AppController:
         active_now: dict[str, dict],
         now_m: float,
         on_stop: Callable[[str, int], None] | None,
+        on_start: Callable[[str], None] | None = None,
     ):
         for ekey, app in active_now.items():
             if ekey not in self._active_apps:
@@ -124,6 +126,8 @@ class AppController:
                     "last_mono": now_m,
                     "accum_sec": 0.0,
                 }
+                if on_start:
+                    on_start(app["exe"])
             else:
                 sess = self._active_apps[ekey]
                 delta = max(0.0, now_m - sess["last_mono"])
@@ -174,6 +178,8 @@ class AppController:
         on_block: Callable[[dict, str], None] | None = None,
         on_stop: Callable[[str, int], None] | None = None,
         processes: list[dict] | None = None,
+        on_start: Callable[[str], None] | None = None,
+        daily_exhausted: bool = False,
     ) -> list[tuple[str, str]]:
         """Quét các tiến trình đang chạy, chặn tiến trình vi phạm và ghi nhận thời lượng dùng app."""
         now_local = now_local or dt.datetime.now()
@@ -188,7 +194,8 @@ class AppController:
                 exe_path = pinfo.get("exe") or ""
                 allowed, reason, app = self.check_process(
                     policy, name, exe_path=exe_path, locked=locked,
-                    used_today_min=used_today_min, group_used_min=eff_group_min, now_local=now_local,
+                    used_today_min=used_today_min, group_used_min=eff_group_min,
+                    now_local=now_local, daily_exhausted=daily_exhausted,
                 )
                 if app:
                     if not allowed:
@@ -208,7 +215,8 @@ class AppController:
                     exe_path = proc.info.get("exe") or ""
                     allowed, reason, app = self.check_process(
                         policy, name, exe_path=exe_path, locked=locked,
-                        used_today_min=used_today_min, group_used_min=eff_group_min, now_local=now_local,
+                        used_today_min=used_today_min, group_used_min=eff_group_min,
+                        now_local=now_local, daily_exhausted=daily_exhausted,
                     )
                     if app:
                         if not allowed:
@@ -221,5 +229,5 @@ class AppController:
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue
 
-        self._update_active_apps(active_now, now_m, on_stop)
+        self._update_active_apps(active_now, now_m, on_stop, on_start=on_start)
         return blocked

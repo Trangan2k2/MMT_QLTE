@@ -20,8 +20,9 @@
 <p class="mute">{{ c.age }} tuổi · {{ devs|length }} máy · {{ "đang online" if online else "ngoại tuyến" }}</p>
 <div class="grid" style="margin:1rem 0">
  <div class="card"><p class="mute small">Thời gian dùng máy hôm nay</p>
-  <p class="num">{{ st.used_today|hm }} <small>/ {{ pol.daily_limit_min|hm }}</small></p>
-  <div class="meter"><i style="width:{{ [st.used_today * 100 // (pol.daily_limit_min or 1), 100]|min }}%"></i></div></div>
+  <p class="num">{{ st.used_today|hm }} <small>/ {{ effective_limit_today|hm }}</small></p>
+  <p class="mute small">{{ "Cuối tuần" if is_weekend else "Ngày thường" }}: gốc {{ today_base_limit|hm }}{% if extra_today_min %} ({{ "+" if extra_today_min > 0 else "" }}{{ extra_today_min }}p hôm nay){% endif %}</p>
+  <div class="meter"><i style="width:{{ [st.used_today * 100 // (effective_limit_today or 1), 100]|min }}%"></i></div></div>
  <div class="card"><p class="mute small">Yêu cầu đang chờ</p><p class="num">{{ pending }}</p><a href="/children/{{ c.id }}?tab=requests">Xem yêu cầu</a></div>
 </div>
 <div class="card"><h2>Thời gian dùng máy 7 ngày qua</h2>
@@ -40,7 +41,10 @@
 <h1>Ứng dụng &amp; Khung giờ</h1>
 <p class="mute">Chọn app nào được dùng, vào giờ nào. App được nhận diện theo mã hash nên đổi tên file không qua mặt được.</p>
 <form class="card row" method="post" action="/children/{{ c.id }}/limit"><input type="hidden" name="csrf" value="{{ csrf }}">
- <b class="grow">Giới hạn tổng mỗi ngày</b><input type="number" name="daily" min="0" max="1440" value="{{ pol.daily_limit_min }}" aria-label="Phút mỗi ngày"> phút <button class="btn">Lưu giới hạn</button></form>
+ <b class="grow">Giới hạn thời gian mỗi ngày</b>
+ <label>Ngày thường (T2–T6) <input type="number" name="weekday" min="0" max="1440" value="{{ pol.get('weekday_limit_min', pol.daily_limit_min) }}" aria-label="Phút ngày thường"> phút</label>
+ <label>Cuối tuần (T7–CN) <input type="number" name="weekend" min="0" max="1440" value="{{ pol.get('weekend_limit_min', pol.daily_limit_min) }}" aria-label="Phút cuối tuần"> phút</label>
+ <button class="btn">Lưu giới hạn</button></form>
 <div class="card"><h2>Nhóm và khung giờ</h2>
 {% for g in gs %}<form class="row" method="post" action="/children/{{ c.id }}/groups"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="gid" value="{{ g.id }}">
  <b class="grow">{{ g.name }}</b>
@@ -235,7 +239,8 @@
 <div class="card row">
  <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="lock"><button class="btn danger">Khóa máy ngay</button></form>
  <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="unlock"><button class="btn ghost">Mở khóa</button></form>
- <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="add_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút"> phút <button class="btn">Cộng thêm giờ</button></form></div>
+ <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="add_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút cộng"> phút <button class="btn">Cộng thêm giờ</button></form>
+ <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="sub_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút giảm"> phút <button class="btn ghost">Giảm giờ</button></form></div>
 
 {% elif tab == "profile" %}
 <h1>Hồ sơ &amp; Độ tuổi</h1>

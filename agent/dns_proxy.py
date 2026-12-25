@@ -1,13 +1,16 @@
-"""DNS Proxy cục bộ (127.0.0.1:53) lọc tên miền theo danh mục, hạn mức limit, SafeSearch, DoH và NT6."""
+"""DNS Proxy cục bộ (127.0.0.1:53 UDP+TCP) lọc tên miền theo danh mục, hạn mức limit, SafeSearch, DoH và NT6."""
 import json
+import re
 import secrets
 import socket
 import struct
+import sys
 import threading
 from pathlib import Path
 from typing import Callable
 
 from .config import (
+    COMPANION_DOMAINS,
     DEFAULT_UPSTREAM_DNS,
     DOH_ENDPOINTS,
     PERMANENT_EXEMPT_DOMAINS,
@@ -15,6 +18,8 @@ from .config import (
     SAFESEARCH_FALLBACK_IPS,
     second_level_domain,
 )
+
+_REPORTABLE_DOMAIN_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def load_catalog(path: str | Path | None = None) -> dict[str, str]:
@@ -59,8 +64,16 @@ def decide_domain(
     if match_domain_suffix(d, DOH_ENDPOINTS):
         return "block", "doh_endpoint"
 
-    # 2.5. Danh sách tên miền chặn thủ công của phụ huynh
-    custom_block = {x.lower().strip(".") for x in policy.get("custom_block", []) if x}
+    # 2.5. Danh sách tên miền chặn thủ công của phụ huynh (kèm tên miền CDN/media đi kèm)
+    custom_block: set[str] = set()
+    for x in policy.get("custom_block", []):
+        if not x:
+            continue
+        d_clean = x.lower().strip(".")
+        if d_clean:
+            custom_block.add(d_clean)
+            for comp in COMPANION_DOMAINS.get(d_clean, ()):
+                custom_block.add(comp)
     if match_domain_suffix(d, custom_block):
         return "block", "parent_block"
 
@@ -135,6 +148,72 @@ def build_a_response(query: bytes, q_end: int, ip_str: str, ttl: int = 60) -> by
     return header + query[12:q_end] + answer
 
 
+def _skip_dns_name(buf: bytes | bytearray, offset: int) -> int | None:
+    n = len(buf)
+    idx = offset
+    while idx < n:
+        length = buf[idx]
+        if length == 0:
+            return idx + 1
+        if (length & 0xC0) == 0xC0:
+            if idx + 2 > n:
+                return None
+            return idx + 2
+        if length > 63:
+            return None
+        idx += 1 + length
+        if idx > n:
+            return None
+    return None
+
+
+def clamp_dns_ttl(packet: bytes, max_ttl: int = 30) -> bytes:
+    """Giới hạn TTL bản ghi A/AAAA/CNAME xuống tối đa max_ttl giây để luật mới có hiệu lực nhanh."""
+    if len(packet) < 12:
+        return packet
+    qdcount, ancount, nscount, arcount = struct.unpack("!HHHH", packet[4:12])
+    if ancount == 0:
+        return packet
+    buf = bytearray(packet)
+    idx = 12
+    for _ in range(qdcount):
+        nxt = _skip_dns_name(buf, idx)
+        if nxt is None or nxt + 4 > len(buf):
+            return packet
+        idx = nxt + 4
+    total_rr = ancount + nscount + arcount
+    for _ in range(total_rr):
+        nxt = _skip_dns_name(buf, idx)
+        if nxt is None or nxt + 10 > len(buf):
+            return packet
+        rtype, _rclass, ttl, rdlength = struct.unpack("!HHIH", buf[nxt:nxt + 10])
+        if rtype in (1, 28, 5) and ttl > max_ttl:
+            struct.pack_into("!I", buf, nxt + 4, max_ttl)
+        idx = nxt + 10 + rdlength
+        if idx > len(buf):
+            return packet
+    return bytes(buf)
+
+
+def _is_reportable_domain(sld: str) -> bool:
+    if not sld or len(sld) > 100 or "." not in sld:
+        return False
+    low = sld.lower()
+    if low.endswith(".arpa") or low.endswith(".local"):
+        return False
+    return bool(_REPORTABLE_DOMAIN_RE.match(sld))
+
+
+def _recv_exact(sock: socket.socket, size: int) -> bytes | None:
+    chunks = bytearray()
+    while len(chunks) < size:
+        part = sock.recv(size - len(chunks))
+        if not part:
+            return None
+        chunks.extend(part)
+    return bytes(chunks)
+
+
 class DNSProxyServer:
     def __init__(
         self,
@@ -146,6 +225,7 @@ class DNSProxyServer:
         listen_port: int = 53,
         upstream_host: str = DEFAULT_UPSTREAM_DNS,
         upstream_port: int = 53,
+        upstream_servers: list[tuple[str, int]] | None = None,
     ):
         self.get_policy = get_policy
         self.catalog = catalog if catalog is not None else load_catalog()
@@ -155,15 +235,41 @@ class DNSProxyServer:
         self.listen_port = listen_port
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
+        self._upstream_lock = threading.Lock()
+        self._upstream_servers: list[tuple[str, int]] = list(upstream_servers or [])
         self._sock: socket.socket | None = None
         self._sock6: socket.socket | None = None
+        self._tcp_sock: socket.socket | None = None
+        self._tcp_sock6: socket.socket | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._thread6: threading.Thread | None = None
+        self._tcp_thread: threading.Thread | None = None
+        self._tcp_thread6: threading.Thread | None = None
 
     @property
     def bound_port(self) -> int:
         return self._sock.getsockname()[1] if self._sock else self.listen_port
+
+    def set_upstream_servers(self, servers: list[tuple[str, int]]) -> None:
+        cleaned = [(str(h).strip(), int(p)) for h, p in servers if h and int(p) > 0]
+        with self._upstream_lock:
+            self._upstream_servers = cleaned
+
+    def _effective_upstreams(self) -> list[tuple[str, int]]:
+        with self._upstream_lock:
+            configured = list(self._upstream_servers)
+        if configured:
+            candidates = configured + [(self.upstream_host, self.upstream_port), ("8.8.8.8", 53)]
+        elif (self.upstream_host, self.upstream_port) != (DEFAULT_UPSTREAM_DNS, 53):
+            return [(self.upstream_host, self.upstream_port)]
+        else:
+            candidates = [(self.upstream_host, self.upstream_port), ("8.8.8.8", 53)]
+        deduped: list[tuple[str, int]] = []
+        for item in candidates:
+            if item not in deduped:
+                deduped.append(item)
+        return deduped
 
     def handle_packet(self, packet: bytes) -> bytes:
         parsed = parse_dns_question(packet)
@@ -174,34 +280,63 @@ class DNSProxyServer:
         rstate = self.get_runtime_state() if self.get_runtime_state else None
         action, detail = decide_domain(qname, pol, self.catalog, runtime_state=rstate)
         sld = second_level_domain(qname)
+        reportable = _is_reportable_domain(sld)
 
         if action == "block":
-            if self.on_event:
+            if self.on_event and reportable:
                 self.on_event("blocked_domain", sld, detail)
             return build_nxdomain(packet, q_end)
 
         if action == "safesearch":
             if qtype == 1:  # A record -> trả IPv4 SafeSearch
                 ip_str = SAFESEARCH_FALLBACK_IPS.get(detail, "216.239.38.120")
-                if self.on_event:
+                if self.on_event and reportable:
                     self.on_event("domain_query", sld, "safesearch")
-                return build_a_response(packet, q_end, ip_str, ttl=120)
+                return build_a_response(packet, q_end, ip_str, ttl=30)
             # Chặn bản ghi AAAA (28) / HTTPS (65) của SafeSearch để trình duyệt không đi vòng qua IPv6/QUIC
             return build_empty_noerror(packet, q_end)
 
-        if self.on_event and qtype in (1, 28):
+        if self.on_event and qtype in (1, 28) and reportable:
             self.on_event("domain_query", sld, detail)
         return self._forward_upstream(packet) or build_nxdomain(packet, q_end)
 
-    def _forward_upstream(self, packet: bytes) -> bytes | None:
+    def _forward_upstream_tcp(self, packet: bytes, host: str, port: int, timeout: float = 2.0) -> bytes | None:
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(2.5)
-                s.sendto(packet, (self.upstream_host, self.upstream_port))
-                data, _ = s.recvfrom(4096)
-                return data
+            with socket.create_connection((host, port), timeout=timeout) as s:
+                s.settimeout(timeout)
+                s.sendall(struct.pack("!H", len(packet)) + packet)
+                hdr = _recv_exact(s, 2)
+                if not hdr:
+                    return None
+                resp_len = struct.unpack("!H", hdr)[0]
+                if resp_len == 0:
+                    return None
+                return _recv_exact(s, resp_len)
         except OSError:
             return None
+
+    def _forward_upstream(self, packet: bytes) -> bytes | None:
+        upstreams = self._effective_upstreams()
+        udp_timeout = 1.5 if len(upstreams) > 1 else 2.5
+        for host, port in upstreams:
+            data: bytes | None = None
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.settimeout(udp_timeout)
+                    s.sendto(packet, (host, port))
+                    data, _ = s.recvfrom(4096)
+            except OSError:
+                data = None
+            if data and len(data) >= 4 and (data[2] & 0x02):  # TC=1 -> thử lại qua TCP
+                tcp_data = self._forward_upstream_tcp(packet, host, port)
+                if tcp_data:
+                    return clamp_dns_ttl(tcp_data, max_ttl=30)
+            if data:
+                return clamp_dns_ttl(data, max_ttl=30)
+            tcp_data = self._forward_upstream_tcp(packet, host, port)
+            if tcp_data:
+                return clamp_dns_ttl(tcp_data, max_ttl=30)
+        return None
 
     def start(self):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -211,17 +346,49 @@ class DNSProxyServer:
         self._thread = threading.Thread(target=self._serve_sock, args=(self._sock,), daemon=True)
         self._thread.start()
 
-        # Lắng nghe thêm IPv6 loopback ::1 trên cùng cổng để chặn truy vấn DNS qua IPv6 trên Windows
-        if self.listen_host == "127.0.0.1" and self.bound_port > 0:
+        actual_port = self.bound_port
+
+        # Lắng nghe thêm TCP IPv4 trên cùng cổng để hỗ trợ truy vấn DNS-over-TCP của Windows/trình duyệt
+        if actual_port > 0:
+            try:
+                ts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                if sys.platform != "win32":
+                    ts.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                ts.bind((self.listen_host, actual_port))
+                ts.listen(32)
+                ts.settimeout(0.5)
+                self._tcp_sock = ts
+                self._tcp_thread = threading.Thread(target=self._serve_tcp_sock, args=(ts,), daemon=True)
+                self._tcp_thread.start()
+            except OSError:
+                if self.listen_port != 0:
+                    raise
+                self._tcp_sock = None
+
+        # Lắng nghe thêm IPv6 loopback ::1 (UDP + TCP) trên cùng cổng để chặn truy vấn DNS qua IPv6 trên Windows
+        if self.listen_host == "127.0.0.1" and actual_port > 0:
             try:
                 s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
-                s6.bind(("::1", self.bound_port))
+                s6.bind(("::1", actual_port))
                 s6.settimeout(0.5)
                 self._sock6 = s6
                 self._thread6 = threading.Thread(target=self._serve_sock, args=(s6,), daemon=True)
                 self._thread6.start()
             except OSError:
                 self._sock6 = None
+
+            try:
+                ts6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                if sys.platform != "win32":
+                    ts6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                ts6.bind(("::1", actual_port))
+                ts6.listen(32)
+                ts6.settimeout(0.5)
+                self._tcp_sock6 = ts6
+                self._tcp_thread6 = threading.Thread(target=self._serve_tcp_sock, args=(ts6,), daemon=True)
+                self._tcp_thread6.start()
+            except OSError:
+                self._tcp_sock6 = None
 
     def _serve(self):
         if self._sock is not None:
@@ -237,6 +404,36 @@ class DNSProxyServer:
                 break
             threading.Thread(target=self._reply_sock, args=(sock, data, addr), daemon=True).start()
 
+    def _serve_tcp_sock(self, sock: socket.socket):
+        while not self._stop.is_set():
+            try:
+                conn, _addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_tcp_conn, args=(conn,), daemon=True).start()
+
+    def _handle_tcp_conn(self, conn: socket.socket):
+        with conn:
+            conn.settimeout(3.0)
+            try:
+                while not self._stop.is_set():
+                    hdr = _recv_exact(conn, 2)
+                    if not hdr:
+                        break
+                    msg_len = struct.unpack("!H", hdr)[0]
+                    if msg_len == 0:
+                        break
+                    data = _recv_exact(conn, msg_len)
+                    if not data:
+                        break
+                    resp = self.handle_packet(data)
+                    if resp:
+                        conn.sendall(struct.pack("!H", len(resp)) + resp)
+            except OSError:
+                pass
+
     def _reply(self, data: bytes, addr):
         if self._sock is not None:
             self._reply_sock(self._sock, data, addr)
@@ -251,17 +448,21 @@ class DNSProxyServer:
 
     def stop(self):
         self._stop.set()
-        for s in (self._sock, self._sock6):
+        for s in (self._sock, self._sock6, self._tcp_sock, self._tcp_sock6):
             if s:
                 try:
                     s.close()
                 except OSError:
                     pass
-        for t in (self._thread, self._thread6):
+        for t in (self._thread, self._thread6, self._tcp_thread, self._tcp_thread6):
             if t:
                 t.join(timeout=2.0)
         self._sock6 = None
+        self._tcp_sock = None
+        self._tcp_sock6 = None
         self._thread6 = None
+        self._tcp_thread = None
+        self._tcp_thread6 = None
 
 
 def make_event_id() -> str:

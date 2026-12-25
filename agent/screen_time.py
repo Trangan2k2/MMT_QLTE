@@ -65,7 +65,7 @@ class ScreenTimeTracker:
         # Phát hiện chỉnh lùi hoặc tua đồng hồ hệ thống
         anomaly = abs(dt_w - dt_m) > self.clock_drift_threshold_sec
         if anomaly:
-            events.append(("clock_anomaly", f"drift={int(dt_w - dt_m)}s"))
+            events.append(("clock_anomaly", f"drift_{int(dt_w - dt_m)}s"))
 
         # Tự reset khi bước sang ngày mới hợp lệ (không bị tua đồng hồ)
         wall_day = dt.datetime.fromtimestamp(now_w).date()
@@ -79,8 +79,8 @@ class ScreenTimeTracker:
         if not locked and self._idle() < self.idle_threshold_sec:
             self.used_today_sec += dt_m
 
-        total_limit_sec = (daily_limit_min + extra_min) * 60
-        if total_limit_sec > 0:
+        if daily_limit_min > 0:
+            total_limit_sec = max(0, (daily_limit_min + extra_min) * 60)
             rem_sec = total_limit_sec - self.used_today_sec
             for mark_min in (10, 5, 1):
                 if rem_sec <= mark_min * 60 and mark_min not in self.warned_marks:

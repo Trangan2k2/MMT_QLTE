@@ -15,6 +15,7 @@ from agent.start import (
     is_ipc_running,
     pick_dns_port,
     resolve_data_dir,
+    verify_enrollment_online,
 )
 
 
@@ -160,14 +161,15 @@ def test_remote_lock_unlock_alerts_status_and_os_lock(tmp_path):
         runner._apply_command({"cmd_id": 501, "type": "lock"})
         assert runner.locked is True
         assert os_locked == [True]
-        st = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
-        assert st["locked"] is True and st["lock_reason"] == "parent"
-        assert any(a["kind"] == "locked" and a["subject"] == "parent_lock" for a in st["alerts"])
+        with httpx.Client(trust_env=False, timeout=2.0) as cli:
+            st = cli.get(f"{base}/status", headers=hdr).json()
+            assert st["locked"] is True and st["lock_reason"] == "parent"
+            assert any(a["kind"] == "locked" and a["subject"] == "parent_lock" for a in st["alerts"])
 
-        runner._apply_command({"cmd_id": 502, "type": "unlock"})
-        assert runner.locked is False
-        st2 = httpx.get(f"{base}/status", headers=hdr, timeout=2.0).json()
-        assert st2["locked"] is False and st2["lock_reason"] == ""
+            runner._apply_command({"cmd_id": 502, "type": "unlock"})
+            assert runner.locked is False
+            st2 = cli.get(f"{base}/status", headers=hdr).json()
+            assert st2["locked"] is False and st2["lock_reason"] == ""
     finally:
         runner.stop()
 
@@ -192,3 +194,84 @@ def test_lock_screen_copy_and_ws_header_kwarg():
 
     assert _ws_header_kwarg(_new_ws) == "additional_headers"
     assert _ws_header_kwarg(_old_ws) == "extra_headers"
+
+
+def test_copied_or_legacy_agent_db_clears_and_prompts_reenroll(tmp_path):
+    # Trường hợp 1: agent.db cũ không có machine_fp (ví dụ đóng gói sẵn trong file zip)
+    legacy_dir = tmp_path / "legacy"
+    st = LocalStore(legacy_dir / "agent.db")
+    st.set_kv("access_token", "stale-tok")
+    st.set_kv("server_url", "http://192.168.1.10:8000")
+    st.save_policy(1, {"daily_limit_min": 60}, "sig")
+    st.close()
+
+    enrolled, saved_srv = is_enrolled(legacy_dir)
+    assert enrolled is False and saved_srv == "http://192.168.1.10:8000"
+    st_after = LocalStore(legacy_dir / "agent.db")
+    try:
+        assert st_after.get_kv("access_token") == ""
+        assert st_after.load_policy() == (None, None, None)
+    finally:
+        st_after.close()
+
+    # Trường hợp 2: agent.db đã ghép đôi trên máy khác (machine_fp không khớp)
+    c = TestClient(app)
+    _cid, code = _setup_child_and_code(c, "mfp@b.vn", "Bé An")
+
+    def factory(url, store):
+        net = AgentNetClient(url, store)
+        net.client = c
+        return net
+
+    copied_dir = tmp_path / "copied"
+    ok, _msg = enroll_device(copied_dir, "http://testserver", code, "May-Cu", agreed=True, client_factory=factory)
+    assert ok is True
+    assert is_enrolled(copied_dir)[0] is True
+
+    enrolled_other, srv_other = is_enrolled(copied_dir, expected_machine_fp="win32-other-pc-000000000000")
+    assert enrolled_other is False and srv_other == "http://testserver"
+    st_copied = LocalStore(copied_dir / "agent.db")
+    try:
+        assert st_copied.get_kv("access_token") == ""
+        assert st_copied.get_kv("machine_fp") == ""
+    finally:
+        st_copied.close()
+
+
+def test_verify_enrollment_online_revoked_vs_offline(tmp_path):
+    import httpx
+
+    c = TestClient(app)
+    cid, code = _setup_child_and_code(c, "verify@b.vn", "Bé Bảo")
+    csrf_tok = re.search(r'name="csrf" value="([0-9a-f]+)"', c.get(f"/children/{cid}?tab=remote").text).group(1)
+
+    def factory(url, store):
+        net = AgentNetClient(url, store)
+        net.client = c
+        return net
+
+    data_dir = tmp_path / "dev"
+    ok, _msg = enroll_device(data_dir, "http://testserver", code, "Laptop-Bao", agreed=True, client_factory=factory)
+    assert ok is True
+    assert verify_enrollment_online(data_dir, "http://testserver", client_factory=factory) is True
+
+    # Offline -> giữ nguyên phiên ghép đôi và policy_cache
+    def offline_factory(url, store):
+        net = AgentNetClient(url, store)
+
+        def _boom(*_a, **_kw):
+            raise httpx.ConnectError("network down")
+
+        net.client.request = _boom
+        return net
+
+    assert verify_enrollment_online(data_dir, "http://testserver", client_factory=offline_factory) is True
+    assert is_enrolled(data_dir)[0] is True
+
+    # Thu hồi thiết bị trên Server -> tự xóa phiên để yêu cầu ghép đôi lại
+    st = LocalStore(data_dir / "agent.db")
+    did = st.get_kv("device_id")
+    st.close()
+    c.post(f"/children/{cid}/devices/{did}/revoke", data={"csrf": csrf_tok})
+    assert verify_enrollment_online(data_dir, "http://testserver", client_factory=factory) is False
+    assert is_enrolled(data_dir)[0] is False
