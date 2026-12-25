@@ -95,6 +95,35 @@ def decide_domain(
     return "allow", cat
 
 
+def collect_blocked_domains(policy: dict, catalog: dict[str, str], runtime_state: dict | None = None) -> set[str]:
+    """Thu thập danh sách tên miền cần chặn (phục vụ đồng bộ tệp hosts dự phòng trên Windows)."""
+    exempt = {x.lower().strip(".") for x in policy.get("exempt", []) if x}
+    blocked: set[str] = set()
+
+    def _is_exempt(dom: str) -> bool:
+        return bool(match_domain_suffix(dom, PERMANENT_EXEMPT_DOMAINS) or match_domain_suffix(dom, exempt))
+
+    for raw in policy.get("custom_block", []):
+        d = str(raw or "").lower().strip(".")
+        if d and not _is_exempt(d):
+            blocked.add(d)
+            for comp in COMPANION_DOMAINS.get(d, ()):
+                if not _is_exempt(comp):
+                    blocked.add(comp)
+
+    web_rules = policy.get("web", {})
+    limit_active = bool(runtime_state and (runtime_state.get("daily_exhausted") or runtime_state.get("fun_blocked")))
+    for dom, cat in catalog.items():
+        d = dom.lower().strip(".")
+        if not d or d.endswith(".example") or _is_exempt(d):
+            continue
+        rule = web_rules.get(cat, "allow")
+        if rule == "block" or (rule == "limit" and limit_active):
+            blocked.add(d)
+
+    return blocked
+
+
 def parse_dns_question(packet: bytes) -> tuple[str, int, int, int] | None:
     """Trả về (qname, qtype, qclass, question_end_offset) hoặc None nếu gói không hợp lệ."""
     if len(packet) < 12:
@@ -285,6 +314,8 @@ class DNSProxyServer:
         if action == "block":
             if self.on_event and reportable:
                 self.on_event("blocked_domain", sld, detail)
+            if qtype in (1, 28, 65):
+                print(f"[DNS] BLOCKED {qname} (qtype={qtype}) -> NXDOMAIN ({detail})")
             return build_nxdomain(packet, q_end)
 
         if action == "safesearch":

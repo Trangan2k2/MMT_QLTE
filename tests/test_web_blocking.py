@@ -14,6 +14,7 @@ from agent.dns_proxy import (
     DNSProxyServer,
     _recv_exact,
     clamp_dns_ttl,
+    collect_blocked_domains,
     decide_domain,
     load_catalog,
 )
@@ -344,6 +345,8 @@ def test_windows_dns_ps1_hardened_policies_and_balance():
     for token in [
         "BuiltInDnsClientEnabled",
         "QuicAllowed",
+        "DisableSmartNameResolution",
+        "EnableAutoDoh",
         "Mozilla\\Firefox\\DNSOverHTTPS",
         "CocCoc\\Browser",
         "OGK-Block-DoH-TCP443",
@@ -351,3 +354,36 @@ def test_windows_dns_ps1_hardened_policies_and_balance():
         "ipconfig.exe /flushdns",
     ]:
         assert token in content, f"Thiếu '{token}' trong windows_dns.ps1"
+
+
+def test_windows_hosts_sync_and_clear_preserves_existing_entries(tmp_path):
+    hosts_file = tmp_path / "hosts"
+    hosts_file.write_text("127.0.0.1 localhost\n# user entry\n", encoding="utf-8")
+    calls = []
+
+    def fake_runner(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    mgr = WindowsDNSManager(hosts_path=hosts_file, runner=fake_runner, platform="win32", register_atexit=False)
+    pol = {
+        "web": {"social": "block", "education": "allow"},
+        "custom_block": ["tiktok.com"],
+        "exempt": ["zalo.me", "111.gov.vn"],
+    }
+    blocked = collect_blocked_domains(pol, load_catalog(), runtime_state={"daily_exhausted": False, "fun_blocked": False})
+    assert "tiktok.com" in blocked and "tiktokcdn.com" in blocked
+    assert "facebook.com" in blocked
+    assert "zalo.me" not in blocked and "111.gov.vn" not in blocked
+
+    assert mgr.sync_hosts(blocked) is True
+    txt = hosts_file.read_text(encoding="utf-8")
+    assert "127.0.0.1 localhost" in txt
+    assert "0.0.0.0 tiktok.com" in txt and "0.0.0.0 www.tiktok.com" in txt
+    assert ":: facebook.com" in txt
+
+    assert mgr.clear_hosts() is True
+    cleaned = hosts_file.read_text(encoding="utf-8")
+    assert "127.0.0.1 localhost" in cleaned
+    assert "# OGK-BEGIN" not in cleaned
+    assert "tiktok.com" not in cleaned

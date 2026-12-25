@@ -16,7 +16,7 @@ import httpx
 
 from .app_controller import AppController
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
-from .dns_proxy import DNSProxyServer, make_event_id
+from .dns_proxy import DNSProxyServer, collect_blocked_domains, make_event_id
 from .local_store import LocalStore
 from .net_client import AgentNetClient
 from .screen_time import ScreenTimeTracker
@@ -177,6 +177,18 @@ class AgentRunner:
             "fun_blocked": fun_blocked,
         }
 
+    def _sync_hosts_blocklist(self):
+        if not self.manage_dns:
+            return
+        sync_fn = getattr(self.dns_manager, "sync_hosts", None)
+        if callable(sync_fn):
+            try:
+                rstate = self._dns_runtime_state()
+                blocked = collect_blocked_domains(self.policy, self.dns.catalog, runtime_state=rstate)
+                sync_fn(blocked)
+            except Exception:
+                pass
+
     def _flush_os_dns_cache(self):
         if not self.manage_dns:
             return
@@ -204,6 +216,7 @@ class AgentRunner:
                     self._schedule_override_slot = None
                 self.policy = new_pol
             if web_changed:
+                self._sync_hosts_blocklist()
                 self._flush_os_dns_cache()
             return True
         return False
@@ -495,6 +508,7 @@ class AgentRunner:
                 try:
                     self.dns_manager.enable()
                     self._dns_system_enabled = True
+                    self._sync_hosts_blocklist()
                     get_up = getattr(self.dns_manager, "get_saved_upstreams", None)
                     if callable(get_up):
                         saved_upstreams = get_up()

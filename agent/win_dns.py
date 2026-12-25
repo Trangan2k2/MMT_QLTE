@@ -10,6 +10,9 @@ from typing import Any, Callable
 
 DEFAULT_DNS_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "windows_dns.ps1"
 DEFAULT_BACKUP_PATH = Path(os.getenv("ProgramData", "C:\\ProgramData")) / "OpenGuardKids" / "dns_backup.json"
+DEFAULT_HOSTS_PATH = Path(os.getenv("SystemRoot", "C:\\Windows")) / "System32" / "drivers" / "etc" / "hosts"
+_HOSTS_BEGIN = "# OGK-BEGIN"
+_HOSTS_END = "# OGK-END"
 
 
 class WindowsDNSManager:
@@ -20,6 +23,7 @@ class WindowsDNSManager:
         dns_address: str = "127.0.0.1",
         script_path: str | Path | None = None,
         backup_path: str | Path | None = None,
+        hosts_path: str | Path | None = None,
         runner: Callable[..., Any] | None = None,
         platform: str | None = None,
         register_atexit: bool = True,
@@ -27,6 +31,7 @@ class WindowsDNSManager:
         self.dns_address = dns_address
         self.script_path = Path(script_path) if script_path is not None else DEFAULT_DNS_SCRIPT
         self.backup_path = str(backup_path) if backup_path is not None else None
+        self.hosts_path = Path(hosts_path) if hosts_path is not None else DEFAULT_HOSTS_PATH
         self._runner = runner or subprocess.run
         self._platform = sys.platform if platform is None else platform
         self._active = False
@@ -74,6 +79,10 @@ class WindowsDNSManager:
                 self.restore()
             except Exception:
                 pass
+        try:
+            self.clear_hosts()
+        except Exception:
+            pass
 
     def enable(self) -> bool:
         """Trỏ DNS các adapter đang Up sang dns_address (no-op ngoài Windows)."""
@@ -90,6 +99,7 @@ class WindowsDNSManager:
             return False
         if self._restored and not self._active and not force:
             return False
+        self.clear_hosts()
         self._run_action("restore")
         self._active = False
         self._restored = True
@@ -146,6 +156,71 @@ class WindowsDNSManager:
                 if item not in seen:
                     seen.append(item)
         return seen
+
+    @staticmethod
+    def _strip_ogk_hosts_block(text: str) -> str:
+        lines = text.splitlines()
+        out: list[str] = []
+        skip = False
+        for line in lines:
+            s = line.strip()
+            if s == _HOSTS_BEGIN:
+                skip = True
+                continue
+            if s == _HOSTS_END:
+                skip = False
+                continue
+            if not skip:
+                out.append(line)
+        while out and out[-1] == "":
+            out.pop()
+        return "\n".join(out) + ("\n" if out else "")
+
+    def sync_hosts(self, domains: list[str] | set[str]) -> bool:
+        """Đồng bộ danh sách tên miền cần chặn vào tệp hosts (tầng dự phòng chống DoH/cache trình duyệt)."""
+        if not self._is_windows():
+            return False
+        try:
+            existing = self.hosts_path.read_text(encoding="utf-8", errors="ignore") if self.hosts_path.exists() else ""
+            clean = self._strip_ogk_hosts_block(existing)
+            entries: list[str] = []
+            seen: set[str] = set()
+            for raw in sorted({d.lower().strip(".") for d in domains if d}):
+                if not raw or "." not in raw:
+                    continue
+                for host in (raw, f"www.{raw}" if not raw.startswith("www.") else raw):
+                    if host not in seen:
+                        seen.add(host)
+                        entries.append(f"0.0.0.0 {host}")
+                        entries.append(f":: {host}")
+            if entries:
+                block = "\n".join([_HOSTS_BEGIN, *entries, _HOSTS_END]) + "\n"
+                new_text = (clean + "\n" + block) if clean else block
+            else:
+                new_text = clean
+            if new_text != existing:
+                self.hosts_path.write_text(new_text, encoding="utf-8")
+                self.flush_cache()
+            return True
+        except Exception:
+            return False
+
+    def clear_hosts(self) -> bool:
+        """Gỡ bỏ toàn bộ mục chặn của OGK khỏi tệp hosts."""
+        if not self._is_windows():
+            return False
+        try:
+            if not self.hosts_path.exists():
+                return False
+            existing = self.hosts_path.read_text(encoding="utf-8", errors="ignore")
+            if _HOSTS_BEGIN not in existing:
+                return False
+            clean = self._strip_ogk_hosts_block(existing)
+            self.hosts_path.write_text(clean, encoding="utf-8")
+            self.flush_cache()
+            return True
+        except Exception:
+            return False
 
     def __enter__(self) -> "WindowsDNSManager":
         self.enable()

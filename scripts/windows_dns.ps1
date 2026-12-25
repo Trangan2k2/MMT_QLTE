@@ -126,6 +126,58 @@ function Set-BrowserDohPolicy {
     } catch {
         # Bỏ qua nếu không thể cập nhật khóa Policy Firefox
     }
+
+    # Tắt Smart Multi-Homed Name Resolution (SMHNR) và Native DoH Windows 11 để tránh rò rỉ DNS sang adapter/DoH khác
+    $dnsClientPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
+    try {
+        if ($DisableDoh) {
+            if (-not (Test-Path -LiteralPath $dnsClientPolicy)) {
+                New-Item -Path $dnsClientPolicy -Force | Out-Null
+            }
+            $dcExisting = Get-ItemProperty -LiteralPath $dnsClientPolicy -ErrorAction SilentlyContinue
+            $dcHas = ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['DisableSmartNameResolution'])
+            $dcManaged = ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['OgkManagedSmartDns'])
+            if (-not $dcHas -or $dcManaged) {
+                New-ItemProperty -LiteralPath $dnsClientPolicy -Name "DisableSmartNameResolution" -Value 1 -PropertyType "DWord" -Force | Out-Null
+                New-ItemProperty -LiteralPath $dnsClientPolicy -Name "OgkManagedSmartDns" -Value 1 -PropertyType "DWord" -Force | Out-Null
+            }
+        } else {
+            if (Test-Path -LiteralPath $dnsClientPolicy) {
+                $dcExisting = Get-ItemProperty -LiteralPath $dnsClientPolicy -ErrorAction SilentlyContinue
+                if ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['OgkManagedSmartDns']) {
+                    Remove-ItemProperty -LiteralPath $dnsClientPolicy -Name "DisableSmartNameResolution" -ErrorAction SilentlyContinue
+                    Remove-ItemProperty -LiteralPath $dnsClientPolicy -Name "OgkManagedSmartDns" -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {
+        # Bỏ qua nếu không thể cập nhật Policy DNSClient
+    }
+
+    $dnscacheParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters"
+    try {
+        if ($DisableDoh) {
+            if (Test-Path -LiteralPath $dnscacheParams) {
+                $dnExisting = Get-ItemProperty -LiteralPath $dnscacheParams -ErrorAction SilentlyContinue
+                $dnHas = ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['EnableAutoDoh'])
+                $dnManaged = ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['OgkManagedAutoDoh'])
+                if (-not $dnHas -or $dnManaged) {
+                    New-ItemProperty -LiteralPath $dnscacheParams -Name "EnableAutoDoh" -Value 0 -PropertyType "DWord" -Force | Out-Null
+                    New-ItemProperty -LiteralPath $dnscacheParams -Name "OgkManagedAutoDoh" -Value 1 -PropertyType "DWord" -Force | Out-Null
+                }
+            }
+        } else {
+            if (Test-Path -LiteralPath $dnscacheParams) {
+                $dnExisting = Get-ItemProperty -LiteralPath $dnscacheParams -ErrorAction SilentlyContinue
+                if ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['OgkManagedAutoDoh']) {
+                    Remove-ItemProperty -LiteralPath $dnscacheParams -Name "EnableAutoDoh" -ErrorAction SilentlyContinue
+                    Remove-ItemProperty -LiteralPath $dnscacheParams -Name "OgkManagedAutoDoh" -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {
+        # Bỏ qua nếu không thể cập nhật Dnscache EnableAutoDoh
+    }
 }
 
 function Set-DohFirewallRules {
@@ -135,8 +187,12 @@ function Set-DohFirewallRules {
     $dohIps = @(
         "8.8.8.8", "8.8.4.4",
         "1.1.1.1", "1.0.0.1",
+        "104.16.248.249", "104.16.249.249",
         "9.9.9.9", "149.112.112.112",
-        "208.67.222.222", "208.67.220.220"
+        "208.67.222.222", "208.67.220.220",
+        "2001:4860:4860::8888", "2001:4860:4860::8844",
+        "2606:4700:4700::1111", "2606:4700:4700::1001",
+        "2620:fe::fe", "2620:fe::9"
     )
     try {
         Remove-NetFirewallRule -DisplayName $tcpRuleName -ErrorAction SilentlyContinue
