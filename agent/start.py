@@ -174,9 +174,15 @@ def verify_enrollment_online(data_dir: Path, server_url: str, client_factory=Non
     store = LocalStore(db_path)
     try:
         net = client_factory(server_url, store) if client_factory else AgentNetClient(server_url, store)
-        if net.check_session_status() == "revoked":
-            store.clear_enrollment(keep_server_url=True)
-            return False
+        old_timeout = getattr(net.client, "timeout", None)
+        try:
+            net.client.timeout = 3.0
+            if net.check_session_status() == "revoked":
+                store.clear_enrollment(keep_server_url=True)
+                return False
+        finally:
+            if old_timeout is not None:
+                net.client.timeout = old_timeout
         return True
     finally:
         store.close()
@@ -343,6 +349,8 @@ def main():
 
     data_dir = resolve_data_dir(args.data_dir)
     use_gui = (not args.no_gui) and _has_gui_display()
+    if sys.platform == "win32" and _is_admin():
+        print(f"[OGK] Đang khởi động chế độ Administrator (data_dir={data_dir})...", flush=True)
 
     if sys.platform == "win32" and not _is_admin():
         want_auto_elevate = (
@@ -388,6 +396,7 @@ def main():
     enrolled, saved_server = is_enrolled(data_dir)
     server_url = args.server.strip() or saved_server or DEFAULT_SERVER_URL
     if enrolled and not args.enroll and not args.tray_only:
+        print(f"[OGK] Đang kiểm tra kết nối tới {server_url}...", flush=True)
         if not verify_enrollment_online(data_dir, server_url):
             print(
                 "[OGK] Phiên ghép đôi cũ đã bị thu hồi hoặc Server đã đặt lại CSDL — vui lòng nhập mã ghép đôi mới.",
@@ -475,7 +484,7 @@ def main():
     while runner._ipc_srv is None and time.monotonic() < deadline and t.is_alive():
         time.sleep(0.05)
 
-    print(f"[OGK] Đã bật Agent (dns_port={runner.dns.bound_port}, ipc_port={runner.bound_ipc_port}, data_dir={data_dir})")
+    print(f"[OGK] Đã bật Agent (dns_port={runner.dns.bound_port}, ipc_port={runner.bound_ipc_port}, data_dir={data_dir})", flush=True)
     try:
         TrayApp(ipc_port=runner.bound_ipc_port, data_dir=data_dir).run()
     finally:

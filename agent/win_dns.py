@@ -46,7 +46,7 @@ class WindowsDNSManager:
     def _is_windows(self) -> bool:
         return self._platform == "win32"
 
-    def _build_command(self, action: str) -> list[str]:
+    def _build_command(self, action: str, enable_ipv6: bool = False) -> list[str]:
         cmd = [
             "powershell.exe",
             "-NoProfile",
@@ -62,10 +62,12 @@ class WindowsDNSManager:
         ]
         if self.backup_path:
             cmd.extend(["-BackupPath", self.backup_path])
+        if action == "enable" and enable_ipv6:
+            cmd.append("-EnableIpv6")
         return cmd
 
-    def _run_action(self, action: str) -> Any:
-        cmd = self._build_command(action)
+    def _run_action(self, action: str, enable_ipv6: bool = False) -> Any:
+        cmd = self._build_command(action, enable_ipv6=enable_ipv6)
         res = self._runner(cmd, check=False, capture_output=True, text=True)
         rc = getattr(res, "returncode", 0)
         if isinstance(rc, int) and rc != 0:
@@ -84,11 +86,11 @@ class WindowsDNSManager:
         except Exception:
             pass
 
-    def enable(self) -> bool:
+    def enable(self, enable_ipv6: bool = False) -> bool:
         """Trỏ DNS các adapter đang Up sang dns_address (no-op ngoài Windows)."""
         if not self._is_windows():
             return False
-        self._run_action("enable")
+        self._run_action("enable", enable_ipv6=enable_ipv6)
         self._active = True
         self._restored = False
         return True

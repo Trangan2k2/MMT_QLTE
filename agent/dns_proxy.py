@@ -280,6 +280,10 @@ class DNSProxyServer:
     def bound_port(self) -> int:
         return self._sock.getsockname()[1] if self._sock else self.listen_port
 
+    @property
+    def ipv6_active(self) -> bool:
+        return self._sock6 is not None
+
     def set_upstream_servers(self, servers: list[tuple[str, int]]) -> None:
         cleaned = [(str(h).strip(), int(p)) for h, p in servers if h and int(p) > 0]
         with self._upstream_lock:

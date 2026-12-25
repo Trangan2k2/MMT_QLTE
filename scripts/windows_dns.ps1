@@ -4,7 +4,8 @@ param(
     [ValidateSet('enable', 'restore', 'status')]
     [string]$Action = 'status',
     [string]$DnsAddress = "127.0.0.1",
-    [string]$BackupPath = "$env:ProgramData\OpenGuardKids\dns_backup.json"
+    [string]$BackupPath = "$env:ProgramData\OpenGuardKids\dns_backup.json",
+    [switch]$EnableIpv6
 )
 
 Set-StrictMode -Version Latest
@@ -127,21 +128,10 @@ function Set-BrowserDohPolicy {
         # Bỏ qua nếu không thể cập nhật khóa Policy Firefox
     }
 
-    # Tắt Smart Multi-Homed Name Resolution (SMHNR) và Native DoH Windows 11 để tránh rò rỉ DNS sang adapter/DoH khác
-    $dnsClientPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
-    try {
-        if ($DisableDoh) {
-            if (-not (Test-Path -LiteralPath $dnsClientPolicy)) {
-                New-Item -Path $dnsClientPolicy -Force | Out-Null
-            }
-            $dcExisting = Get-ItemProperty -LiteralPath $dnsClientPolicy -ErrorAction SilentlyContinue
-            $dcHas = ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['DisableSmartNameResolution'])
-            $dcManaged = ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['OgkManagedSmartDns'])
-            if (-not $dcHas -or $dcManaged) {
-                New-ItemProperty -LiteralPath $dnsClientPolicy -Name "DisableSmartNameResolution" -Value 1 -PropertyType "DWord" -Force | Out-Null
-                New-ItemProperty -LiteralPath $dnsClientPolicy -Name "OgkManagedSmartDns" -Value 1 -PropertyType "DWord" -Force | Out-Null
-            }
-        } else {
+    # Gỡ sạch các key DNSClient/Dnscache cũ nếu từng được bản trước tạo để tránh DNS_PROBE_FINISHED_BAD_CONFIG
+    if (-not $DisableDoh) {
+        $dnsClientPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
+        try {
             if (Test-Path -LiteralPath $dnsClientPolicy) {
                 $dcExisting = Get-ItemProperty -LiteralPath $dnsClientPolicy -ErrorAction SilentlyContinue
                 if ($null -ne $dcExisting -and $null -ne $dcExisting.PSObject.Properties['OgkManagedSmartDns']) {
@@ -149,24 +139,11 @@ function Set-BrowserDohPolicy {
                     Remove-ItemProperty -LiteralPath $dnsClientPolicy -Name "OgkManagedSmartDns" -ErrorAction SilentlyContinue
                 }
             }
+        } catch {
+            # Bỏ qua lỗi dọn Policy DNSClient
         }
-    } catch {
-        # Bỏ qua nếu không thể cập nhật Policy DNSClient
-    }
-
-    $dnscacheParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters"
-    try {
-        if ($DisableDoh) {
-            if (Test-Path -LiteralPath $dnscacheParams) {
-                $dnExisting = Get-ItemProperty -LiteralPath $dnscacheParams -ErrorAction SilentlyContinue
-                $dnHas = ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['EnableAutoDoh'])
-                $dnManaged = ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['OgkManagedAutoDoh'])
-                if (-not $dnHas -or $dnManaged) {
-                    New-ItemProperty -LiteralPath $dnscacheParams -Name "EnableAutoDoh" -Value 0 -PropertyType "DWord" -Force | Out-Null
-                    New-ItemProperty -LiteralPath $dnscacheParams -Name "OgkManagedAutoDoh" -Value 1 -PropertyType "DWord" -Force | Out-Null
-                }
-            }
-        } else {
+        $dnscacheParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters"
+        try {
             if (Test-Path -LiteralPath $dnscacheParams) {
                 $dnExisting = Get-ItemProperty -LiteralPath $dnscacheParams -ErrorAction SilentlyContinue
                 if ($null -ne $dnExisting -and $null -ne $dnExisting.PSObject.Properties['OgkManagedAutoDoh']) {
@@ -174,9 +151,9 @@ function Set-BrowserDohPolicy {
                     Remove-ItemProperty -LiteralPath $dnscacheParams -Name "OgkManagedAutoDoh" -ErrorAction SilentlyContinue
                 }
             }
+        } catch {
+            # Bỏ qua lỗi dọn Dnscache EnableAutoDoh
         }
-    } catch {
-        # Bỏ qua nếu không thể cập nhật Dnscache EnableAutoDoh
     }
 }
 
@@ -266,18 +243,24 @@ function Enable-OgkDns {
 
     $configuredCount = 0
     foreach ($adapter in $adapters) {
+        $v4Ok = $false
         try {
             Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($DnsAddress) -ErrorAction Stop
             $configuredCount++
+            $v4Ok = $true
         } catch {
             Write-Warning "[OGK-DNS] Không đặt được IPv4 DNS cho adapter '$($adapter.Name)': $_"
         }
-        try {
-            Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @("::1") -ErrorAction SilentlyContinue
-        } catch {
-            # Bỏ qua nếu adapter không bật IPv6
+        if ($v4Ok -and $EnableIpv6) {
+            try {
+                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @("::1") -ErrorAction SilentlyContinue
+                Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress (IPv6 -> ::1)"
+            } catch {
+                Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress"
+            }
+        } elseif ($v4Ok) {
+            Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress"
         }
-        Write-Host "[OGK-DNS] Đã đặt DNS adapter '$($adapter.Name)' -> $DnsAddress (IPv6 -> ::1)"
     }
     if ($configuredCount -eq 0) {
         throw "Không thể cấu hình DNS 127.0.0.1 cho bất kỳ network adapter nào đang Up."
@@ -330,15 +313,14 @@ function Restore-OgkDns {
             }
         }
 
-        # Fallback: reset thêm các adapter đang Up khác nếu vẫn còn trỏ về $DnsAddress
-        foreach ($adapter in @(Get-UpAdapters)) {
-            if ($restoredIndices.ContainsKey([int]$adapter.ifIndex)) {
-                continue
-            }
-            $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-            $dnsServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
-            if ($dnsServers -contains $DnsAddress) {
-                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses
+        # Fallback: reset thêm các adapter khác nếu vẫn còn trỏ về $DnsAddress / 127.0.0.1 / ::1
+        foreach ($adapter in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
+            $dnsInfo4 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            $dnsServers4 = @($dnsInfo4 | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            $dnsInfo6 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue)
+            $dnsServers6 = @($dnsInfo6 | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            if (($dnsServers4 -contains $DnsAddress) -or ($dnsServers4 -contains "127.0.0.1") -or ($dnsServers6 -contains "::1")) {
+                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
                 Write-Host "[OGK-DNS] Fallback reset DHCP DNS cho '$($adapter.Name)'."
             }
         }
@@ -347,11 +329,13 @@ function Restore-OgkDns {
         Write-Host "[OGK-DNS] Đã xóa file backup $BackupPath"
     } else {
         Write-Host "[OGK-DNS] Không tìm thấy file backup tại $BackupPath; thực hiện fallback reset DHCP."
-        foreach ($adapter in @(Get-UpAdapters)) {
-            $dnsInfo = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-            $dnsServers = @($dnsInfo | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
-            if ($dnsServers -contains $DnsAddress) {
-                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses
+        foreach ($adapter in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
+            $dnsInfo4 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            $dnsServers4 = @($dnsInfo4 | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            $dnsInfo6 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue)
+            $dnsServers6 = @($dnsInfo6 | Where-Object { $null -ne $_ -and $null -ne $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses })
+            if (($dnsServers4 -contains $DnsAddress) -or ($dnsServers4 -contains "127.0.0.1") -or ($dnsServers6 -contains "::1")) {
+                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
                 Write-Host "[OGK-DNS] Đã reset DHCP DNS cho '$($adapter.Name)'."
             }
         }

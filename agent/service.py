@@ -96,6 +96,7 @@ class AgentRunner:
         self._dns_system_enabled = False
         self.dns_error = ""
         self._urgent_event_flush = threading.Event()
+        self._win_ctrl_handler_ref = None
         self.os_lock = os_lock
         self._os_lock_fn = os_lock_fn
 
@@ -490,13 +491,31 @@ class AgentRunner:
         except Exception as e:
             print(f"[DNS] Không thể khôi phục DNS hệ thống: {e}")
 
+    def _register_win_console_cleanup(self):
+        if sys.platform != "win32" or self._win_ctrl_handler_ref is not None:
+            return
+        try:
+            handler_t = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+            def _on_ctrl(ctrl_type: int) -> bool:
+                if ctrl_type in (0, 1, 2, 5, 6):  # CTRL_C, BREAK, CLOSE, LOGOFF, SHUTDOWN
+                    self.stop_event.set()
+                    self._restore_dns_safe()
+                return False
+
+            self._win_ctrl_handler_ref = handler_t(_on_ctrl)
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(self._win_ctrl_handler_ref, True)
+        except Exception:
+            self._win_ctrl_handler_ref = None
+
     def run_forever(self):
         try:
+            self._register_win_console_cleanup()
+            self._start_ipc()
             if not self.sync_policy_now():
                 pol, _ = self.net.get_effective_policy()
                 if pol:
                     self.policy = pol
-            self._start_ipc()
             dns_started = False
             try:
                 self.dns.start()
@@ -506,7 +525,13 @@ class AgentRunner:
                 print(f"[DNS] {self.dns_error}")
             if self.manage_dns and dns_started:
                 try:
-                    self.dns_manager.enable()
+                    if getattr(self.dns, "ipv6_active", False):
+                        try:
+                            self.dns_manager.enable(enable_ipv6=True)
+                        except TypeError:
+                            self.dns_manager.enable()
+                    else:
+                        self.dns_manager.enable()
                     self._dns_system_enabled = True
                     self._sync_hosts_blocklist()
                     get_up = getattr(self.dns_manager, "get_saved_upstreams", None)
