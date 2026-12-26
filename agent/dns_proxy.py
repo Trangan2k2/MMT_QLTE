@@ -461,24 +461,49 @@ class DNSProxyServer:
         if self._sock is not None:
             self._serve_sock(self._sock)
 
+    def _survive_socket_error(self, sock: socket.socket, err: OSError, first: bool) -> bool:
+        """True nếu luồng lắng nghe phải chạy tiếp; chỉ dừng khi proxy đang tắt hoặc socket đã đóng.
+
+        Windows báo WSAECONNRESET (10054) ở lần recvfrom kế tiếp khi client đóng cổng trước lúc nhận trả lời.
+        Nếu luồng dừng vì lỗi đó, cả máy mất phân giải tên miền do DNS hệ thống vẫn trỏ về 127.0.0.1.
+        """
+        if self._stop.is_set() or sock.fileno() == -1:
+            return False
+        if isinstance(err, ConnectionResetError):
+            return True
+        if first:
+            print(f"[DNS] Lỗi socket, tiếp tục lắng nghe: {err}")
+        self._stop.wait(0.05)   # tránh chiếm CPU nếu lỗi lặp lại liên tục
+        return True
+
     def _serve_sock(self, sock: socket.socket):
+        failing = False
         while not self._stop.is_set():
             try:
                 data, addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as e:
+                if not self._survive_socket_error(sock, e, first=not failing):
+                    break
+                failing = True
+                continue
+            failing = False
             threading.Thread(target=self._reply_sock, args=(sock, data, addr), daemon=True).start()
 
     def _serve_tcp_sock(self, sock: socket.socket):
+        failing = False
         while not self._stop.is_set():
             try:
                 conn, _addr = sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as e:
+                if not self._survive_socket_error(sock, e, first=not failing):
+                    break
+                failing = True
+                continue
+            failing = False
             threading.Thread(target=self._handle_tcp_conn, args=(conn,), daemon=True).start()
 
     def _handle_tcp_conn(self, conn: socket.socket):
