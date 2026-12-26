@@ -1,0 +1,114 @@
+"""Hồi quy ca B2: trên màn hình khóa phải bấm và gửi được yêu cầu xin thêm giờ."""
+from unittest.mock import MagicMock
+
+import pytest
+
+from agent import tray_ui
+from agent.win_lock import SWP_NOACTIVATE, pin_window_all_virtual_desktops
+
+tk = pytest.importorskip("tkinter")
+
+
+@pytest.fixture
+def app(monkeypatch):
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("không có màn hình")
+    sent = []
+    monkeypatch.setattr(tray_ui.TrayApp, "_ipc_post", lambda _s, path, data: sent.append((path, data)))
+    a = tray_ui.TrayApp(ipc_token="t", require_icon=False)
+    monkeypatch.setattr(a, "_poll", lambda: None)
+    a.sent = sent
+    yield a
+    a._hide_lock_screen()
+    a.root.destroy()
+
+
+def _button(widget, text):
+    for w in widget.winfo_children():
+        if isinstance(w, tk.Button) and text in w.cget("text"):
+            return w
+        found = _button(w, text)
+        if found is not None:
+            return found
+    return None
+
+
+def _lock(app):
+    app._show_lock_screen("quota", 16, 15)
+    app.root.update()
+
+
+def test_request_is_sent_from_lock_screen_without_dialog(app, monkeypatch):
+    for name in ("askinteger", "askstring"):
+        monkeypatch.setattr(tray_ui.simpledialog, name, lambda *a, **k: pytest.fail("không được mở hộp thoại riêng"))
+    _lock(app)
+    _button(app._lock_win, "Xin thêm giờ").invoke()
+    app.root.update()
+    assert app._lock_form.winfo_ismapped()
+    app._lock_reason_var.set("Làm nốt bài tập")
+    app._lock_send_btn.invoke()
+    assert app.sent == [("/request", {"kind": "more_time", "minutes": 15, "reason": "Làm nốt bài tập"})]
+    assert "Đã gửi" in app._lock_msg_var.get()
+    assert not app._lock_form.winfo_manager()
+
+
+@pytest.mark.parametrize("mins, reason", [("4", "x"), ("121", "x"), ("abc", "x"), ("15", "  ")])
+def test_invalid_request_is_not_sent(app, mins, reason):
+    _lock(app)
+    app.ask_more_time()
+    app._lock_minutes_var.set(mins)
+    app._lock_reason_var.set(reason)
+    app._submit_lock_request()
+    assert app.sent == [] and app._lock_msg_var.get()
+
+
+def test_send_error_keeps_form_and_text(app, monkeypatch):
+    def fail(*_a):
+        raise RuntimeError("mất mạng")
+
+    _lock(app)
+    app.ask_more_time()
+    monkeypatch.setattr(app, "_ipc_post", fail)
+    app._lock_reason_var.set("Làm bài")
+    app._submit_lock_request()
+    assert "mất mạng" in app._lock_msg_var.get()
+    assert app._lock_reason_var.get() == "Làm bài" and app._lock_form.winfo_manager()
+
+
+def test_dialog_open_before_lock_does_not_swallow_clicks(app):
+    """Em đang mở hộp thoại thì hết giờ: grab của hộp thoại phải được gỡ khi màn hình khóa hiện."""
+    seen = {}
+
+    def lock_now():
+        seen["grab_before"] = app.root.grab_current() is not None
+        _lock(app)
+        seen["grab_after"] = app.root.grab_current()
+
+    app.root.after(500, lock_now)
+    app.ask_more_time()   # chỉ trả về khi hộp thoại đã đóng
+    assert seen == {"grab_before": True, "grab_after": None}
+    assert app._dialog_open is False and app.sent == []
+
+
+def test_lock_window_respawns_once_per_desktop_switch(app, monkeypatch):
+    _lock(app)
+    app.ask_more_time()
+    app._lock_reason_var.set("đang gõ")
+    first = app._lock_win
+    monkeypatch.setattr(tray_ui.sys, "platform", "win32")
+    monkeypatch.setattr(tray_ui, "is_window_on_current_desktop", lambda _h: False)
+    monkeypatch.setattr(tray_ui, "pin_window_all_virtual_desktops", lambda _h: True)
+    app._maintain_lock_window()
+    second = app._lock_win
+    app._maintain_lock_window()
+    assert second is not first and app._lock_win is second
+    assert app._lock_form.winfo_manager() and app._lock_reason_var.get() == "đang gõ"
+
+
+def test_pinning_does_not_steal_focus():
+    u32 = MagicMock()
+    u32.GetWindowLongPtrW.return_value = 0
+    assert pin_window_all_virtual_desktops(1, platform="win32", user32=u32)
+    assert u32.SetWindowPos.call_args.args[-1] & SWP_NOACTIVATE

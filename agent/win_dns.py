@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from typing import Any, Callable
 
 DEFAULT_DNS_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "windows_dns.ps1"
@@ -36,6 +37,8 @@ class WindowsDNSManager:
         self._platform = sys.platform if platform is None else platform
         self._active = False
         self._restored = False
+        self._restore_lock = threading.RLock()   # handler đóng console và vòng lặp chính có thể cùng khôi phục
+        self._pending_restore: Any = None   # tiến trình restore tách biệt chưa rõ kết quả
         self._register_atexit = register_atexit
         self._atexit_registered = False
 
@@ -99,6 +102,10 @@ class WindowsDNSManager:
         """Khởi chạy restore DNS ở tiến trình tách biệt để không bị Windows kill dở khi đóng cửa sổ console (X)."""
         if not self._is_windows():
             return False
+        with self._restore_lock:
+            return self._restore_detached_locked()
+
+    def _restore_detached_locked(self) -> bool:
         self.clear_hosts()
         if self._restored and not self._active:
             return False
@@ -107,28 +114,46 @@ class WindowsDNSManager:
             flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
             ) | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
-            self._active = False
-            self._restored = True
-            try:
-                proc.wait(timeout=3.5)
-            except Exception:
-                pass
-            return True
+            self._pending_restore = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
         except Exception:
             return self.restore(force=True)
+        try:
+            rc = self._pending_restore.wait(timeout=3.5)
+        except subprocess.TimeoutExpired:
+            return True   # vẫn đang chạy: chưa đánh dấu đã khôi phục, restore() sẽ kiểm tra lại kết quả
+        if rc == 0:
+            self._mark_restored()
+            return True
+        self._pending_restore = None
+        return self.restore(force=True)
+
+    def _mark_restored(self) -> None:
+        self._pending_restore = None
+        self._active = False
+        self._restored = True
+
+    def _pending_restore_succeeded(self) -> bool:
+        """Chờ tiến trình restore tách biệt (nếu có) để không chạy hai script cùng lúc; True nếu nó thành công."""
+        proc, self._pending_restore = self._pending_restore, None
+        if proc is None:
+            return False
+        try:
+            return proc.wait(timeout=15) == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     def restore(self, force: bool = False) -> bool:
         """Khôi phục DNS gốc/DHCP một cách idempotent (no-op ngoài Windows)."""
         if not self._is_windows():
             return False
-        if self._restored and not self._active and not force:
-            return False
-        self.clear_hosts()
-        self._run_action("restore")
-        self._active = False
-        self._restored = True
-        return True
+        with self._restore_lock:
+            if self._restored and not self._active and not force:
+                return False
+            self.clear_hosts()
+            if not self._pending_restore_succeeded():
+                self._run_action("restore")
+            self._mark_restored()
+            return True
 
     def status(self) -> str | None:
         """Trả về trạng thái DNS hiện tại từ script (None ngoài Windows)."""

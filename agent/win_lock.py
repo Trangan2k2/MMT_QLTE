@@ -107,7 +107,7 @@ def pin_window_all_virtual_desktops(
         exstyle = int(get_long(hwnd, GWL_EXSTYLE))
         new_exstyle = (exstyle | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & ~WS_EX_APPWINDOW
         set_long(hwnd, GWL_EXSTYLE, new_exstyle)
-        u32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW)
+        u32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE)
         return True
     except Exception:
         return False
