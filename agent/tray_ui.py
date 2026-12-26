@@ -231,7 +231,8 @@ class TrayApp:
         self._last_blocked: dict | None = None
         self._lock_win: tk.Toplevel | None = None
         self._lock_maintain_job: str | None = None
-        self._last_lock_respawn: float = 0.0
+        self._lock_respawned = False
+        self._lock_form: tk.Frame | None = None
         self._dialog_open = False
         self._time_warning: tk.Toplevel | None = None
         self._kbd_blocker = KeyboardLockBlocker()
@@ -256,6 +257,9 @@ class TrayApp:
         self._lock_title_var = tk.StringVar(value="")
         self._lock_desc_var = tk.StringVar(value="")
         self._lock_usage_var = tk.StringVar(value="")
+        self._lock_minutes_var = tk.StringVar(value="15")
+        self._lock_reason_var = tk.StringVar(value="")
+        self._lock_msg_var = tk.StringVar(value="")
 
         tk.Label(self.root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(10, 2))
         tk.Label(self.root, textvariable=self.status_var, fg="#0f766e", font=("Segoe UI", 11, "bold")).pack(pady=2)
@@ -539,27 +543,33 @@ class TrayApp:
             return
         if not self._dialog_open:
             try:
-                hwnd = self._lock_win.winfo_id()
-                now_m = time.monotonic()
-                if (
-                    sys.platform == "win32"
-                    and now_m - self._last_lock_respawn >= 2.0
-                    and not is_window_on_current_desktop(hwnd)
-                ):
-                    # Nếu bé vuốt touchpad chuyển Virtual Desktop -> tạo lại trên desktop hiện tại (giới hạn tần suất)
-                    self._last_lock_respawn = now_m
-                    self._lock_win.destroy()
-                    self._lock_win = None
-                    self._lock_maintain_job = None
-                    self._create_lock_window()
-                    return
                 if sys.platform == "win32":
+                    hwnd = self._lock_hwnd()
+                    on_current = is_window_on_current_desktop(hwnd)
+                    if not on_current and not self._lock_respawned:
+                        # Nếu bé vuốt touchpad chuyển Virtual Desktop -> tạo lại trên desktop hiện tại.
+                        # Chỉ một lần cho mỗi lần chuyển: tạo lại liên tục thì em không kịp bấm nút.
+                        self._lock_respawned = True
+                        form_open = self._lock_form is not None and bool(self._lock_form.winfo_manager())
+                        self._lock_win.destroy()
+                        self._lock_win = None
+                        self._lock_maintain_job = None
+                        self._create_lock_window()
+                        if form_open:
+                            self._open_lock_form()
+                        return
+                    if on_current:
+                        self._lock_respawned = False
                     pin_window_all_virtual_desktops(hwnd)
                 self._lock_win.lift()
                 self._lock_win.attributes("-topmost", True)
             except Exception:
                 pass
         self._lock_maintain_job = self.root.after(250, self._maintain_lock_window)
+
+    def _lock_hwnd(self) -> int:
+        """HWND của khung ngoài cùng; winfo_id() chỉ là cửa sổ con bên trong, đổi owner/topmost trên đó sẽ sai."""
+        return int(self._lock_win.wm_frame(), 16)
 
     def _create_lock_window(self):
         win = tk.Toplevel(self.root)
@@ -596,19 +606,78 @@ class TrayApp:
             box, text="Xin thêm giờ / Gửi lời nhắn cho bố mẹ", command=self.ask_more_time,
             bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=10,
         ).pack()
+        tk.Label(
+            box, textvariable=self._lock_msg_var, fg="#fde68a", bg="#0f172a",
+            font=("Segoe UI", 12), wraplength=600, justify="center",
+        ).pack(pady=(14, 0))
+        self._lock_form = self._build_lock_form(box)
 
+        self._lock_win = win
         win.update_idletasks()
         if sys.platform == "win32":
-            pin_window_all_virtual_desktops(win.winfo_id())
+            pin_window_all_virtual_desktops(self._lock_hwnd())
         win.lift()
         win.focus_force()
-        self._lock_win = win
         if self._lock_maintain_job is not None:
             try:
                 self.root.after_cancel(self._lock_maintain_job)
             except Exception:
                 pass
         self._lock_maintain_job = self.root.after(250, self._maintain_lock_window)
+
+    def _build_lock_form(self, box: tk.Frame) -> tk.Frame:
+        """Ô xin thêm giờ nằm ngay trên màn hình khóa: hộp thoại riêng có thể bị màn hình khóa che mất."""
+        form = tk.Frame(box, bg="#0f172a")
+        label = {"fg": "#cbd5e1", "bg": "#0f172a", "font": ("Segoe UI", 12)}
+        tk.Label(form, text="Số phút (5–120):", **label).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=6)
+        self._lock_minutes_entry = tk.Entry(form, textvariable=self._lock_minutes_var, width=6, font=("Segoe UI", 12))
+        self._lock_minutes_entry.grid(row=0, column=1, sticky="w")
+        tk.Label(form, text="Lý do gửi bố mẹ:", **label).grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
+        self._lock_reason_entry = tk.Entry(form, textvariable=self._lock_reason_var, width=40, font=("Segoe UI", 12))
+        self._lock_reason_entry.grid(row=1, column=1, sticky="w")
+        self._lock_send_btn = tk.Button(
+            form, text="Gửi", command=self._submit_lock_request,
+            bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=4,
+        )
+        self._lock_send_btn.grid(row=2, column=1, sticky="w", pady=(8, 0))
+        for entry in (self._lock_minutes_entry, self._lock_reason_entry):
+            entry.bind("<Return>", lambda _e: self._submit_lock_request())
+        return form
+
+    def _open_lock_form(self):
+        self._lock_msg_var.set("")
+        self._lock_form.pack(pady=(14, 0))
+        self._lock_reason_entry.focus_force()
+
+    def _submit_lock_request(self):
+        try:
+            mins = int(self._lock_minutes_var.get().strip())
+        except ValueError:
+            mins = 0
+        reason = self._lock_reason_var.get().strip()
+        if not 5 <= mins <= 120:
+            self._lock_msg_var.set("Số phút phải từ 5 đến 120.")
+            return
+        if not reason:
+            self._lock_msg_var.set("Em hãy viết lý do để bố mẹ hiểu nhé.")
+            return
+        try:
+            self._ipc_post("/request", {"kind": "more_time", "minutes": mins, "reason": reason})
+        except Exception as e:
+            self._lock_msg_var.set(f"Chưa gửi được: {e}")
+            return
+        self._lock_reason_var.set("")
+        self._lock_form.pack_forget()
+        self._lock_msg_var.set("Đã gửi yêu cầu. Khi bố mẹ duyệt, máy sẽ tự mở khóa.")
+
+    def _close_open_dialog(self):
+        """Hộp thoại đang mở lúc máy khóa vẫn giữ grab: nó nằm khuất phía sau và nuốt mọi cú bấm trên màn hình khóa."""
+        try:
+            grabbed = self.root.grab_current()
+            if grabbed is not None and grabbed.winfo_toplevel() is not self.root:
+                grabbed.winfo_toplevel().destroy()
+        except (KeyError, tk.TclError):
+            pass
 
     def _show_lock_screen(self, lock_reason: str, used: int, lim: int):
         headline, detail = format_lock_screen_copy(lock_reason, used, lim)
@@ -624,6 +693,9 @@ class TrayApp:
                 self._lock_win.attributes("-topmost", True)
             return
 
+        self._close_open_dialog()
+        self._lock_msg_var.set("")
+        self._lock_respawned = False
         self._create_lock_window()
 
     def _hide_lock_screen(self):
@@ -783,10 +855,11 @@ class TrayApp:
             messagebox.showerror("Không gửi được", str(e))
 
     def ask_more_time(self):
-        self._dialog_open = True
-        parent = self._lock_win if (self._lock_win is not None and self._lock_win.winfo_exists()) else self.root
         if self._lock_win is not None and self._lock_win.winfo_exists():
-            self._lock_win.attributes("-topmost", False)
+            self._open_lock_form()
+            return
+        self._dialog_open = True
+        parent = self.root
         try:
             mins = simpledialog.askinteger(
                 "Xin thêm giờ", "Em muốn xin thêm bao nhiêu phút?",
