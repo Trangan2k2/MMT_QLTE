@@ -39,7 +39,7 @@ Nếu máy B mất mạng sau khi thử, mở PowerShell quyền Administrator v
 | --- | --- | --- | --- |
 | A1 | Dashboard: «Hồ sơ & Độ tuổi» → «Tạo mã ghép đôi». Máy B: nhập mã nhưng chưa đánh dấu đồng ý, bấm «Ghép đôi & Bắt đầu». Sau đó đánh dấu và bấm lại. | Lần đầu không cho ghép. Lần sau dashboard báo «Kết nối thành công!». | Đạt |
 | A2 | Nhìn khay hệ thống ở máy B. | Có thông báo «Người Bạn Đồng Hành đang chạy» và biểu tượng tròn màu xanh. | Đạt |
-| A3 | Mở «Máy của em», xem dòng «Lọc web trình duyệt». | Ghi «Đang bật (DNS 127.0.0.1:53)». Nếu không, dừng lại và gửi ảnh, vì các ca lọc web sẽ hỏng theo. | Không đạt |
+| A3 | Mở «Máy của em», xem dòng «Lọc web trình duyệt». | Ghi «Đang bật (DNS 127.0.0.1:53)». Nếu không, dừng lại và gửi ảnh, vì các ca lọc web sẽ hỏng theo. | Đạt |
 | A4 | Mở `http://IP_MÁY_A:8000/kid`, nhập lại mã vừa dùng ở A1. | Bị từ chối: «Mã không hợp lệ hoặc đã hết hạn». | Đạt |
 
 ## B. Thời gian sử dụng (F1)
@@ -53,9 +53,9 @@ Gọi X là số phút đã dùng hôm nay, xem ở «Máy của em». Khi đổ
 | B3 | Đặt giới hạn bằng số phút đã dùng cộng 3 rồi trừ 15 phút vừa được duyệt. Bấm giờ. (Mốc 10m và 5m hiện ngay là đúng.) | Khóa sau 3 phút cộng 60 giây ân hạn. | Đạt |
 | B4 | Đặt lại giới hạn 300 phút, bấm «Mở khóa». Lịch tuần: bỏ chọn ô của khung 30 phút hiện tại rồi lưu. Sau đó chọn lại ô đó và lưu. | Khóa trong 5 giây với chữ «NGOÀI KHUNG GIỜ CHO PHÉP». Chọn lại thì tự mở. | Đạt |
 | B5 | Ghi số phút, rời chuột và phím 10 phút. Sau đó thử Win+L trong 3 phút. | Lần đầu chỉ tăng khoảng 5 phút rồi dừng. Trong lúc Win+L không tăng. | Đạt |
-| B6 | Dùng máy liên tục 60 phút, bấm giờ bằng điện thoại. | Chênh không quá 30 giây. | Chưa thử |
-| B7 | Máy B: tắt «Set time automatically», lùi đồng hồ 3 giờ. Chờ 1 phút. | Số phút đã dùng không giảm. Dashboard «Tổng quan» có «Lệch / chỉnh giờ hệ thống». | Chưa thử |
-| B8 | Tua đồng hồ máy B tới 1 ngày, chờ 1 phút. Sau đó bật lại giờ tự động. | Số phút đã dùng không về 0. | Chưa thử |
+| B6 | Dùng máy liên tục 60 phút, bấm giờ bằng điện thoại. | Chênh không quá 30 giây. | Đạt |
+| B7 | Máy B: tắt «Set time automatically», lùi đồng hồ 3 giờ. Chờ 1 phút. | Số phút đã dùng không giảm. Dashboard «Tổng quan» có «Lệch / chỉnh giờ hệ thống». | Đạt |
+| B8 | Tua đồng hồ máy B tới 1 ngày, chờ 1 phút. Sau đó bật lại giờ tự động. | Số phút đã dùng không về 0. | Đạt — không ảnh hưởng thời gian đang đếm |
 
 ## C. Ứng dụng và website (F2)
 
