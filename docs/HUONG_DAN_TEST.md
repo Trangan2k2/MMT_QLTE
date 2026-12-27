@@ -88,3 +88,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\ogk_service.ps1 -Action stop
 ```
 
 Khi báo lỗi, gửi kèm: mã ca, ảnh màn hình, tệp `a3_ket_qua_*.txt` nếu có, và chữ trong cửa sổ chạy agent.
+
+## Kiểm thử bổ sung trên Windows (bản 28/12/2026)
+
+Các chức năng dưới đây mới chỉ đạt kiểm thử tự động trên Linux. Chạy lại trên máy B rồi ghi kết quả vào báo cáo.
+
+| Việc cần thử | Cách làm | Kết quả mong đợi |
+| --- | --- | --- |
+| Bộ kiểm thử | `python -m pytest -q tests` | Không có lỗi; vài trường hợp bị bỏ qua là bình thường |
+| Tạm nghỉ | Dashboard → «Điều khiển từ xa» → «Tạm nghỉ 2 giờ». Mở `facebook.com` và một ứng dụng đang bị chặn | Cả hai mở được; «Máy của em» ghi còn bao nhiêu phút |
+| Kết thúc tạm nghỉ | Bấm «Kết thúc tạm nghỉ», đóng trình duyệt rồi mở lại `facebook.com` | Bị chặn trở lại, có trong «Nhật ký luật» |
+| Nhắc nghỉ mắt | Dùng máy liên tục 20 phút | Cửa sổ đếm ngược 20 giây hiện ra, tự đóng |
+| Gỡ với mật khẩu sai | PowerShell quyền Administrator: `.\scripts\ogk_service.ps1 -Action uninstall`, nhập sai 3 lần | Báo lỗi, service vẫn chạy, dashboard ghi nhật ký |
+| Gỡ với mật khẩu đúng | Chạy lại lệnh trên, nhập đúng | Service bị gỡ, máy vẫn vào mạng, dashboard báo «Agent đã được gỡ cài đặt» |

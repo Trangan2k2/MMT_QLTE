@@ -24,7 +24,7 @@ Hệ thống quản lý, đồng hành và bảo vệ trẻ em trên máy tính 
 
 **Trên Linux / macOS (`bash` / `zsh`):**
 ```bash
-git clone https://github.com/ntridung/MMT_QLTE.git
+git clone https://github.com/Trangan2k2/MMT_QLTE.git
 cd MMT_QLTE
 python3 -m venv .venv
 source .venv/bin/activate
@@ -33,7 +33,7 @@ pip install -r requirements.txt -r agent/requirements.txt
 
 **Trên Windows (PowerShell):**
 ```powershell
-git clone https://github.com/ntridung/MMT_QLTE.git
+git clone https://github.com/Trangan2k2/MMT_QLTE.git
 cd MMT_QLTE
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -164,7 +164,21 @@ Mở **PowerShell bằng quyền Administrator** tại thư mục dự án (đã
 .\scripts\ogk_service.ps1 -Action uninstall
 ```
 
+**Gỡ cài đặt cần mật khẩu phụ huynh.** Lệnh `uninstall` hỏi email và mật khẩu của phụ huynh sở hữu hồ sơ, máy chủ kiểm tra và ghi nhật ký, sau đó service mới bị gỡ. Máy phải đang kết nối được tới máy chủ. Thiết bị đã bị phụ huynh «Thu hồi» trên dashboard thì gỡ được mà không cần mật khẩu. Nếu máy chủ không còn nữa, người có quyền quản trị Windows gỡ thủ công:
+
+```powershell
+.\scripts\ogk_service.ps1 -Action stop      # dừng và trả DNS về như cũ
+sc.exe delete OGKService
+```
+
 *(Khi service chạy ở cổng `53`, `scripts/windows_dns.ps1` tự sao lưu DNS IPv4 cũ rồi trỏ về `127.0.0.1`, và tự khôi phục về DNS gốc/DHCP khi dừng, gỡ cài đặt hoặc gặp sự cố.)*
+
+---
+
+### Tạm nghỉ và nhắc nghỉ mắt
+
+- **Tạm nghỉ của phụ huynh**: tab «Điều khiển từ xa» → «Tạm nghỉ 2 giờ». Agent ngừng giới hạn giờ, chặn ứng dụng, lọc web và ghi nhận hoạt động, rồi tự áp dụng lại luật. Riêng các điểm cuối DNS-over-HTTPS vẫn bị chặn. Bấm «Kết thúc tạm nghỉ» hoặc «Khóa máy ngay» để kết thúc sớm.
+- **Nhắc nghỉ mắt 20-20-20**: tab «Ứng dụng & Khung giờ». Mặc định bật cho trẻ từ 11 tuổi trở xuống. Hồ sơ tạo từ bản cũ phải tự bật.
 
 ---
 
@@ -308,7 +322,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **140/140 PASSED** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **207/207 PASSED trên Linux** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
@@ -335,12 +349,13 @@ Kết quả mong đợi: **140/140 PASSED** (cần `node` để chạy test SHA-
 |---|---|
 | `POST /api/device/enroll` | Ghép đôi bằng mã 8 ký tự dùng 1 lần, cấp Access Token (15 phút), Refresh Token và khóa công khai Ed25519 |
 | `POST /api/device/refresh` | Xoay vòng cặp Access Token & Refresh Token khi hết hạn |
-| `POST /api/device/heartbeat` | Định kỳ mỗi 60 giây: đồng bộ phiên bản luật, kiểm tra lệch giờ hệ thống, nhận lệnh dự phòng & gửi `acks` |
+| `POST /api/device/heartbeat` | Định kỳ mỗi 20 giây (đề yêu cầu tối đa 60 giây): đồng bộ phiên bản luật, kiểm tra lệch giờ hệ thống, nhận lệnh dự phòng & gửi `acks` |
 | `GET /api/device/policy` | Tải chính sách JSON chuẩn hóa kèm chữ ký số **Ed25519** |
 | `POST /api/device/events` | Gửi lô tối đa 200 sự kiện (idempotent theo `event_id`; từ chối URL đầy đủ theo NT2) |
 | `POST /api/device/requests` | Bé gửi yêu cầu `more_time`, `unlock`, `open_app`, hoặc `unblock_domain` |
 | `GET /api/device/me/report`, `/me/audit` | Bé xem lại đúng báo cáo thời lượng và nhật ký thay đổi luật của mình (NT5) |
-| `WS /ws/device` | Đẩy tức thời (`< 1s`) lệnh `lock`, `unlock`, `add_time`, `wipe_local` và tín hiệu `sync_policy` |
+| `WS /ws/device` | Đẩy tức thời (`< 1s`) lệnh `lock`, `unlock`, `add_time`, `sub_time`, `pause`, `resume`, `wipe_local` và tín hiệu `sync_policy` |
+| `POST /api/device/uninstall`, `/uninstall/done` | Kiểm tra mật khẩu phụ huynh, cấp phiếu dùng một lần (10 phút), rồi ghi sự kiện gỡ và thu hồi token |
 | `GET /healthz` | Healthcheck cho Docker / reverse proxy |
 
 ---
@@ -364,4 +379,5 @@ Kết quả mong đợi: **140/140 PASSED** (cần `node` để chạy test SHA-
 - `docs/ARCHITECTURE.md`: Kiến trúc tổng thể Server–Agent, luồng dữ liệu và sổ theo dõi nợ kỹ thuật.
 - `docs/AGENT_ARCHITECTURE.md`: Kiến trúc chuyên sâu riêng cho Endpoint Agent trên máy của trẻ (đa luồng, IPC, DNS nhị phân IPv4/IPv6, đếm giờ, lưu trữ `agent.db` và tích hợp Windows).
 - `docs/THREATMODEL.md`: Phân tích mối đe dọa STRIDE & checklist OWASP ASVS.
+- `docs/BaoCao.docx`, `docs/BaoCaoKyThuatMang.pdf`: báo cáo chính và phụ lục kỹ thuật M1–M6.
 - `docs/PRIVACY.md`: Chính sách tối thiểu hóa dữ liệu (lưu tối đa 90 ngày) & bản giải thích dành cho trẻ em.

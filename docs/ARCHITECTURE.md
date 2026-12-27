@@ -63,7 +63,7 @@ flowchart LR
 | `agent/dns_proxy.py` | Máy chủ UDP DNS cục bộ phân tích gói tin nhị phân DNS, phân loại > 200 tên miền (`domains_catalog.json`), chặn DoH, áp dụng luật `block`/`limit`/khóa máy bằng `NXDOMAIN`, và ép IP `SafeSearch`. |
 | `agent/app_controller.py` | Quét tiến trình qua `psutil`, nhận diện ứng dụng ưu tiên theo mã băm **SHA-256** (có cache theo `(path, mtime_ns, size)`), kiểm tra ma trận lịch `7×48` & hạn mức ngày/nhóm, tắt tiến trình vi phạm và đếm thời lượng `app_stop` (gộp đa tiến trình theo tên `.exe`). |
 | `agent/screen_time.py` | Đếm thời gian hoạt động bằng đồng hồ đơn điệu `time.monotonic()`, tạm dừng khi máy nghỉ > 300s (`GetLastInputInfo`), phát cảnh báo mốc `10p/5p/1p` + 60s ân hạn, phát hiện chỉnh giờ hệ thống (`clock_anomaly`) và tự reset khi qua ngày mới hợp lệ. |
-| `agent/service.py` | Hợp nhất toàn bộ các thành phần trong `AgentRunner` (chạy dưới dạng `--console`, hoặc qua Windows Service `OGKService` ở `win_service.py`), quản lý luồng WebSocket, vòng lặp kiểm soát 2 giây, heartbeat 60 giây và máy chủ IPC cục bộ. |
+| `agent/service.py` | Hợp nhất toàn bộ các thành phần trong `AgentRunner` (chạy dưới dạng `--console`, hoặc qua Windows Service `OGKService` ở `win_service.py`), quản lý luồng WebSocket, vòng lặp kiểm soát 2 giây, heartbeat 20 giây và máy chủ IPC cục bộ. |
 | `agent/tray_ui.py` | Cửa sổ minh bạch `tkinter` dành cho trẻ: tự động đọc `ipc_token` từ `agent.db`, hiển thị thời lượng đã dùng / trạng thái khóa và cho phép gửi 4 loại yêu cầu (`more_time`, `unlock`, `open_app`, `unblock_domain`). |
 
 ---
@@ -78,7 +78,7 @@ flowchart LR
 ### 3.2. Kênh Điều khiển Kép (WebSocket Realtime + Heartbeat Dự phòng)
 - **Đường nhanh (`WS /ws/device`, độ trễ `< 1s`)**: Mọi thao tác đổi chính sách (`mutate`), duyệt yêu cầu (`answer`), xóa dữ liệu (`wipe`) hoặc gửi lệnh từ xa (`command`) trên Dashboard đều đẩy JSON ngay lập tức xuống kết nối WebSocket đang mở:
   - `{"type": "sync_policy", "version": v}` → Agent gọi `sync_policy_now()` tải và xác thực chính sách mới ngay.
-  - `{"cmd_id": id, "type": "lock"|"unlock"|"add_time"|"wipe_local", "minutes": m}` → Agent thực thi và gửi trả `{"ack": id}`.
+  - `{"cmd_id": id, "type": "lock"|"unlock"|"add_time"|"sub_time"|"pause"|"resume"|"wipe_local", "minutes": m}` → Agent thực thi và gửi trả `{"ack": id}`.
 - **Đường tin cậy (`POST /api/device/heartbeat`, mỗi `60s`)**: Nếu máy trẻ mất mạng hoặc rớt WebSocket, lệnh vẫn nằm ở trạng thái `pending` trong bảng `commands` và được giao lại ở lần heartbeat kế tiếp.
 - **Khử trùng lặp (`_applied_cmd_ids`)**: `AgentRunner` lưu tập các `cmd_id` đã thực thi để nếu một lệnh vừa đến qua WebSocket vừa xuất hiện trong gói Heartbeat giao thoa thì không bao giờ bị cộng giờ hai lần.
 - **Tự mở khóa thông minh khi cộng giờ**: Phân biệt rõ khóa cưỡng bức bởi phụ huynh (`_locked_by_quota = False`) và khóa tự động do hết hạn mức ngày (`_locked_by_quota = True`). Khi phụ huynh duyệt cộng thêm giờ nâng tổng hạn mức vượt thời gian đã dùng, máy đang khóa do hết quota sẽ tự mở khóa ngay.

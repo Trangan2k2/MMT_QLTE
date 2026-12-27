@@ -240,7 +240,7 @@ Chờ biểu tượng khay hiện lại (khoảng 30 giây) rồi quay các cả
 
 **Làm:**
 
-1. 25 giây đầu: hiện ảnh `docs/BaoCao/G_pytest_tren_windows.png`, sau đó là bảng đo hiệu năng ở mục M4 của `BaoCao_KiemThu_KyThuatMang.docx`.
+1. 25 giây đầu: hiện ảnh `docs/BaoCao/G_pytest_tren_windows.png`, sau đó là bảng đo hiệu năng ở mục M4 của `BaoCaoKyThuatMang.docx`.
 2. 20 giây tiếp: một trang chữ gồm năm ý «Minh bạch · Có đối thoại · Phản hồi nhanh · Chạy khi mất mạng · Ít dữ liệu».
 3. 15 giây cuối: một trang chữ «Giới hạn» gồm «Truy cập bằng địa chỉ IP», «VPN», «Mới thử trên một máy ảo».
 
