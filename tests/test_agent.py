@@ -428,6 +428,6 @@ def test_ipc_report_audit_alerts_and_tray_formatters():
 
             aud = cli.get(f"{base}/audit", headers=hdr).json()
             assert not aud["offline"] and len(aud["items"]) >= 1
-            assert "device_enrolled" in format_audit_text(aud["items"])
+            assert "Ghép đôi máy" in format_audit_text(aud["items"])
     finally:
         runner.stop()

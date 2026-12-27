@@ -106,8 +106,35 @@ function Restart-OgkService {
     Start-OgkService
 }
 
+# Gỡ cài đặt hợp pháp (F4): máy chủ phải xác nhận mật khẩu phụ huynh trước khi gỡ
+function Confirm-ParentPassword {
+    Push-Location -LiteralPath $AgentDir
+    try {
+        $ticket = & $PythonExe -m agent.uninstall authorize
+        if ($LASTEXITCODE -ne 0) {
+            throw "Chưa xác nhận được phụ huynh nên không gỡ cài đặt. Máy cần có mạng tới máy chủ, hoặc phụ huynh bấm «Thu hồi» thiết bị trên dashboard trước."
+        }
+        return [string]($ticket | Select-Object -Last 1)
+    } finally {
+        Pop-Location
+    }
+}
+
+function Complete-Uninstall {
+    param([string]$Ticket)
+    Push-Location -LiteralPath $AgentDir
+    try {
+        $env:OGK_UNINSTALL_TICKET = $Ticket
+        & $PythonExe -m agent.uninstall finish
+    } finally {
+        Remove-Item Env:OGK_UNINSTALL_TICKET -ErrorAction SilentlyContinue
+        Pop-Location
+    }
+}
+
 function Uninstall-OgkService {
     Assert-Administrator
+    $ticket = Confirm-ParentPassword
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($null -ne $svc) {
         if ($svc.Status -ne 'Stopped') {
@@ -137,6 +164,7 @@ function Uninstall-OgkService {
     }
 
     Invoke-DnsScript -DnsAction 'restore'
+    Complete-Uninstall -Ticket $ticket   # sau khi DNS đã trả về, để chắc chắn liên lạc được máy chủ
 }
 
 function Show-OgkServiceStatus {

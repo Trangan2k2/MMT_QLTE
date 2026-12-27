@@ -1,4 +1,5 @@
 """Kiểm thử 5 lỗi tìm thấy khi rà soát: thư mục dữ liệu, IPC, bộ đếm giờ, hạn ngoại tuyến, ghim CA."""
+import base64
 import datetime as dt
 import io
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import agent.net_client as net_client
 import agent.service as service
@@ -206,9 +208,15 @@ def test_counter_saved_by_previous_version_is_restored(tmp_path, monkeypatch):
 
 
 # ---------- 4. Hạn chính sách ngoại tuyến ----------
+def _save_signed(r, body):
+    key = Ed25519PrivateKey.generate()
+    r.store.set_kv("pubkey", base64.b64encode(key.public_key().public_bytes_raw()).decode())
+    r.store.save_policy(body["version"], body, base64.b64encode(key.sign(net_client.canonical_json(body))).decode())
+
+
 def test_moving_windows_clock_offline_does_not_drop_policy(tmp_path, monkeypatch):
     r = AgentRunner(data_dir=tmp_path, dns_port=0, ipc_port=0)
-    r.store.save_policy(5, {"version": 5, "daily_limit_min": 30, "web": {}}, "s")
+    _save_signed(r, {"version": 5, "daily_limit_min": 30, "web": {}})
     r.policy = {"version": 5, "daily_limit_min": 30, "web": {}}
 
     class ForwardClock(dt.datetime):
@@ -229,7 +237,7 @@ def test_policy_age_uses_server_time_when_windows_clock_is_wrong(tmp_path):
     r = AgentRunner(data_dir=tmp_path, dns_port=0, ipc_port=0)
     server_now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=40)   # máy của trẻ chậm 40 ngày
     r._sync_clock(server_now.isoformat())
-    r.store.save_policy(5, {"version": 5}, "s")
+    _save_signed(r, {"version": 5})
     cached = dt.datetime.fromisoformat(r.store.load_policy()[2]).replace(tzinfo=dt.timezone.utc)
     assert abs((cached - server_now).total_seconds()) < 5
     assert r.net.get_effective_policy()[1] == "ok"

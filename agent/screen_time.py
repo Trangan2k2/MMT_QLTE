@@ -52,6 +52,7 @@ class ScreenTimeTracker:
         wall_fn: Callable[[], float] = time.time,
         idle_fn: Callable[[], float] = windows_idle_seconds,
         initial_used_sec: float = 0.0,
+        eye_rest_sec: int = 20 * 60,
     ):
         self.idle_threshold_sec = idle_threshold_sec
         self.grace_period_sec = grace_period_sec
@@ -69,6 +70,8 @@ class ScreenTimeTracker:
         self.used_today_sec: float = max(0.0, float(initial_used_sec))
         self.warned_marks: set[int] = set()
         self._grace_started_mono: float | None = None
+        self.eye_rest_sec = eye_rest_sec   # quy tắc 20-20-20
+        self._eye_sec = 0.0
 
     def now_local(self) -> dt.datetime:
         """Giờ địa phương theo đồng hồ tin cậy, không bị ảnh hưởng khi trẻ chỉnh đồng hồ hoặc múi giờ Windows."""
@@ -83,6 +86,16 @@ class ScreenTimeTracker:
     def reset_today(self):
         self.used_today_sec = 0.0
         self.warned_marks.clear()
+        self._grace_started_mono = None
+
+    def eye_rest_due(self, enabled: bool) -> bool:
+        """True mỗi khi em đã nhìn màn hình đủ 20 phút liền. Nghỉ quá 5 phút hoặc khóa máy thì đếm lại từ đầu."""
+        if self._eye_sec < self.eye_rest_sec:
+            return False
+        self._eye_sec = 0.0
+        return enabled
+
+    def cancel_grace(self):
         self._grace_started_mono = None
 
     def tick(self, locked: bool, daily_limit_min: int, extra_min: int = 0) -> list[tuple[str, str]]:
@@ -110,6 +123,9 @@ class ScreenTimeTracker:
         # Khoảng trống dài hơn ngưỡng nghỉ nghĩa là máy vừa ngủ/ngủ đông, không phải thời gian sử dụng
         if not locked and dt_m <= self.idle_threshold_sec and self._idle() < self.idle_threshold_sec:
             self.used_today_sec += dt_m
+            self._eye_sec += dt_m
+        else:
+            self._eye_sec = 0.0
 
         if daily_limit_min > 0:
             total_limit_sec = max(0, (daily_limit_min + extra_min) * 60)

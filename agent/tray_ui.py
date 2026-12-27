@@ -102,6 +102,14 @@ def format_alert_message(alert: dict) -> str:
         return f"{prefix}Ứng dụng {subj} vừa bị chặn{reason}."
     if kind == "clock_anomaly":
         return f"{prefix}Phát hiện giờ hệ thống thay đổi bất thường."
+    if kind == "eye_rest":
+        return f"{prefix}Em đã nhìn màn hình 20 phút. Hãy nhìn ra xa khoảng 6 mét trong 20 giây cho mắt nghỉ nhé!"
+    if kind == "paused":
+        return f"{prefix}Bố mẹ đang cho tạm nghỉ: luật tạm dừng và không ghi nhận gì cho tới khi hết giờ nghỉ."
+    if kind == "resumed":
+        return f"{prefix}Hết giờ tạm nghỉ, luật được áp dụng trở lại."
+    if kind == "policy_rejected":
+        return f"{prefix}Luật lưu trên máy đã bị sửa nên không được dùng. Máy đang chờ tải lại luật đúng từ máy chủ."
     return f"{prefix}{kind}: {subj}"
 
 
@@ -210,7 +218,7 @@ def format_audit_text(items: list[dict], offline: bool = False) -> str:
     lines = []
     for it in items:
         ts = str(it.get("ts", ""))[:16].replace("T", " ")
-        action = it.get("action", "")
+        action = it.get("label") or it.get("action", "")
         changed = ", ".join(it.get("changed") or [])
         suffix = f" ({changed})" if changed else ""
         lines.append(f"[{ts}] {action}{suffix}")
@@ -239,6 +247,7 @@ class TrayApp:
         self._lock_reason = ""
         self._dialog_open = False
         self._time_warning: tk.Toplevel | None = None
+        self._eye_win: tk.Toplevel | None = None
         self._kbd_blocker = KeyboardLockBlocker()
         self._block_popup: tk.Toplevel | None = None
         self._block_popup_cooldown: dict[tuple[str, str], float] = {}
@@ -517,6 +526,42 @@ class TrayApp:
         win.geometry(f"+{max(10, win.winfo_screenwidth() // 2 - 200)}+80")
         self._time_warning = win
 
+    def _show_eye_rest(self, seconds: int = 20):
+        """Nhắc nghỉ mắt 20-20-20: đếm ngược rồi tự đóng, em bỏ qua được và máy không bị khóa."""
+        if self._eye_win is not None and self._eye_win.winfo_exists():
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Nghỉ mắt một chút")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        face = tk.Canvas(win, width=120, height=64, highlightthickness=0)
+        for x in (12, 68):
+            face.create_oval(x, 14, x + 40, 50, fill="white", outline="#0f766e", width=3)
+            face.create_oval(x + 13, 23, x + 29, 39, fill="#0f766e", outline="")
+        face.pack(pady=(12, 0))
+        tk.Label(win, text=format_alert_message({"kind": "eye_rest"}), wraplength=340, font=("Segoe UI", 11), padx=16).pack(pady=8)
+        left = tk.Label(win, font=("Segoe UI", 20, "bold"), fg="#0f766e")
+        left.pack()
+        tk.Button(win, text="Bỏ qua", command=win.destroy, padx=14).pack(pady=(6, 12))
+        win.geometry(f"+{max(10, win.winfo_screenwidth() // 2 - 190)}+80")
+        self._eye_win = win
+
+        def countdown(n: int):
+            if not win.winfo_exists():
+                return
+            if n <= 0:
+                win.destroy()
+                return
+            left.config(text=f"{n} giây")
+            win.after(1000, countdown, n - 1)
+
+        countdown(seconds)
+
+    def _close_eye_rest(self):
+        if self._eye_win is not None and self._eye_win.winfo_exists():
+            self._eye_win.destroy()
+        self._eye_win = None
+
     def _close_time_warning(self):
         if self._time_warning is not None and self._time_warning.winfo_exists():
             self._time_warning.destroy()
@@ -539,6 +584,8 @@ class TrayApp:
         for a in new_alerts:
             if a.get("kind") == "quota_warning":
                 self._show_time_warning(format_alert_message(a))
+            elif a.get("kind") == "eye_rest":
+                self._show_eye_rest()
             elif a.get("kind") in ("blocked_app", "blocked_domain"):
                 self._show_block_popup(a)
 
@@ -760,6 +807,7 @@ class TrayApp:
         self._lock_usage_var.set(f"Hôm nay: {used} / {lim} phút")
         self._kbd_blocker.start()
         self._close_time_warning()
+        self._close_eye_rest()
 
         newly_revoked = revoked and not self._lock_revoked
         changed = (revoked, lock_reason) != (self._lock_revoked, self._lock_reason)
@@ -824,8 +872,11 @@ class TrayApp:
                 else:
                     if self.auth_warn_frame.winfo_ismapped():
                         self.auth_warn_frame.pack_forget()
+                    pause_min = -(-int(d.get("pause_left_sec", 0)) // 60)
                     self.status_var.set(
-                        "ĐANG KHÓA MÁY" if locked else f"Hôm nay: {used}p {sec_rem:02d}s / {lim} phút"
+                        "ĐANG KHÓA MÁY" if locked
+                        else f"Bố mẹ đang cho tạm nghỉ, còn {pause_min} phút" if pause_min
+                        else f"Hôm nay: {used}p {sec_rem:02d}s / {lim} phút"
                     )
                 dns_sys = d.get("dns_system_active", False)
                 dns_line = (

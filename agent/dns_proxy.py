@@ -113,6 +113,8 @@ def decide_domain(
 
 def collect_blocked_domains(policy: dict, catalog: dict[str, str], runtime_state: dict | None = None) -> set[str]:
     """Thu thập danh sách tên miền cần chặn (phục vụ đồng bộ tệp hosts dự phòng trên Windows)."""
+    if runtime_state and runtime_state.get("paused"):
+        return set()
     exempt, exempt_all, custom_block = policy_domain_sets(policy)
 
     def _is_exempt(dom: str, exempt_set: set[str]) -> bool:
@@ -334,6 +336,10 @@ class DNSProxyServer:
             return self._forward_upstream(packet) or build_servfail(packet, q_end)
         pol = self.get_policy()
         rstate = self.get_runtime_state() if self.get_runtime_state else None
+        if rstate and rstate.get("paused") and not match_domain_suffix(qname, DOH_ENDPOINTS):
+            # Phụ huynh tạm nghỉ: không lọc và không ghi nhận. Điểm cuối DoH vẫn chặn, nếu không trình duyệt có thể
+            # chuyển sang DNS mã hóa rồi tiếp tục bỏ qua bộ lọc sau khi hết giờ nghỉ.
+            return self._forward_upstream(packet) or build_servfail(packet, q_end)
         action, detail = decide_domain(qname, pol, self.catalog, runtime_state=rstate)
         sld = second_level_domain(qname)
         reportable = _is_reportable_domain(sld)

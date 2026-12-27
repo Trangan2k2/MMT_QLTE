@@ -20,6 +20,7 @@
 <h1>Chào {{ child.name }}</h1>
 <p class="mute">Đây là trang của em. Em xem được mình đã dùng máy thế nào và bố mẹ đã đặt luật gì.</p>
 
+{% if pause_left %}<p class="card" role="status"><b>Bố mẹ đang cho tạm nghỉ.</b> Luật chưa áp dụng trong {{ pause_left|hm }} nữa.</p>{% endif %}
 {% if locked %}<p class="err" role="alert"><b>Máy đang bị phụ huynh khóa.</b> Em có thể nhắn xin ở phần «Gửi yêu cầu» bên dưới.</p>{% endif %}
 {% set msgs = {"sent": ("ok", "Đã gửi yêu cầu cho phụ huynh."), "used": ("ok", "Đã ghi nhận thời gian sử dụng."),
   "locked": ("bad", "Máy đang bị khóa, chưa dùng được app này."), "disabled": ("bad", "App này đang bị chặn."),
@@ -37,7 +38,7 @@
  <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}</div>
 
 {% if notes %}<div class="card"><h2>Thông báo từ phụ huynh</h2>
-{% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh đã giảm " ~ n.minutes ~ " phút" if n.type == "sub_time" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
+{% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh cho tạm nghỉ 2 giờ" if n.type == "pause" else "Hết tạm nghỉ, luật áp dụng lại" if n.type == "resume" else "Phụ huynh đã giảm " ~ n.minutes ~ " phút" if n.type == "sub_time" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 
 <div class="card"><h2>Gửi yêu cầu cho phụ huynh</h2>
  {% if locked %}<form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="unlock">
@@ -59,7 +60,7 @@
  {% if st.top %}<h2 style="margin-top:1rem">Em dùng nhiều nhất tuần này</h2>{% for t in st.top[:4] %}<div class="row"><span class="grow">{{ t.name }}</span><b>{{ t.min|hm }}</b></div>{% endfor %}{% endif %}</div>
 
 <div class="card"><h2>Bố mẹ đã đổi luật gần đây</h2>
-{% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% else %}<p class="mute">Chưa có thay đổi nào.</p>{% endfor %}</div>
+{% for l in log %}<div class="row"><span class="grow">{{ l.action|action_vi }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% else %}<p class="mute">Chưa có thay đổi nào.</p>{% endfor %}</div>
 
 {% if pol.apps %}<form class="card" method="post" action="/kid/simulate"><input type="hidden" name="csrf" value="{{ csrf }}">
  <h2>Mô phỏng hoạt động (chỉ để demo)</h2>

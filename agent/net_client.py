@@ -280,6 +280,28 @@ class AgentNetClient:
         res, _err = self.send_request_with_error(kind, reason, subject=subject, minutes=minutes)
         return res
 
+    def authorize_uninstall(self, email: str, password: str) -> tuple[str, str]:
+        """Trả về (phiếu gỡ cài đặt, lỗi). Mật khẩu chỉ gửi tới máy chủ đã ghép đôi, không lưu trên máy."""
+        try:
+            r = self._req("POST", "/api/device/uninstall", json={"email": email, "password": password})
+        except httpx.RequestError:
+            return "", f"Không kết nối được tới máy chủ ({self.server_url})."
+        if r.status_code == 200:
+            return r.json()["ticket"], ""
+        if r.status_code == 401:
+            return "", "Thiết bị chưa ghép đôi hoặc đã bị thu hồi."
+        if r.status_code == 403:
+            return "", "Sai email hoặc mật khẩu phụ huynh."
+        if r.status_code == 429:
+            return "", "Nhập sai nhiều lần, vui lòng thử lại sau."
+        return "", f"Máy chủ từ chối (HTTP {r.status_code})."
+
+    def finish_uninstall(self, ticket: str) -> bool:
+        try:
+            return self.client.post("/api/device/uninstall/done", json={"ticket": ticket}).status_code == 200
+        except httpx.RequestError:
+            return False
+
     def get_my_report(self) -> dict | None:
         try:
             r = self._req("GET", "/api/device/me/report")
@@ -303,9 +325,11 @@ class AgentNetClient:
 
     def get_effective_policy(self) -> tuple[dict | None, str]:
         """Trả về (policy, status) khi xét chế độ offline hết hạn (fail-open / fail-closed)."""
-        pol, _sig, cached_at = self.store.load_policy()
+        pol, sig, cached_at = self.store.load_policy()
         if not pol:
             return None, "no_policy"
+        if not verify_policy_signature(pol, sig or "", self.store.get_kv("pubkey")):
+            return None, "bad_signature"   # tệp agent.db bị sửa: không dùng, chờ tải lại từ máy chủ
         if is_offline_policy_expired(cached_at, now_iso=self.store.utc_now()):
             return (None, "expired_fail_open") if FAIL_MODE_ON_EXPIRE == "fail-open" else (pol, "expired_fail_closed")
         return pol, "ok"

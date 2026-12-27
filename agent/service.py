@@ -30,6 +30,7 @@ from .win_session import launch_tray_in_active_session
 
 TRAY_ALIVE_SEC = 10.0        # quá thời gian này không có nhịp từ giao diện của trẻ thì coi như mất
 TRAY_RELAUNCH_SEC = 15.0     # chu kỳ service thử mở lại giao diện
+PAUSE_MAX_MIN = 120          # tạm nghỉ của phụ huynh kéo dài tối đa 2 giờ
 TRAY_GIVE_UP_SEC = 120.0     # không hiện lại được biểu tượng thì agent tự dừng (F5: không có chế độ ẩn)
 DEFAULT_POLICY = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
 
@@ -139,6 +140,7 @@ class AgentRunner:
         harden_data_dir(self.data_dir)
         self.pending_acks: list[int] = []
         self._applied_cmd_ids: set[int] = set()
+        self._pause_until = self._load_pause()
         self._alerts: list[dict] = []
         self._alert_seq = 0
         self._state_lock = threading.RLock()
@@ -157,7 +159,7 @@ class AgentRunner:
         self.dns_manager = dns_manager if dns_manager is not None else WindowsDNSManager()
         self._dns_system_enabled = False
         self.hosts_fallback = hosts_fallback
-        self._hosts_limit_active: bool | None = None
+        self._hosts_limit_active: bool | str | None = None
         self._last_net_snapshot = None
         self.dns_error = ""
         self._urgent_event_flush = threading.Event()
@@ -225,6 +227,68 @@ class AgentRunner:
             if real_day < self.tracker.current_day:
                 self.tracker.current_day = real_day
             self._persist_daily_state()
+
+    def _trusted_now(self) -> dt.datetime:
+        return dt.datetime.fromisoformat(self.tracker.now_utc_iso())
+
+    def _load_pause(self) -> dt.datetime | None:
+        raw = self.store.get_kv("pause_until")
+        return dt.datetime.fromisoformat(raw) if raw else None
+
+    def _set_pause(self, until: dt.datetime | None):
+        self._pause_until = until
+        self.store.set_kv("pause_until", until.isoformat() if until else "")
+
+    def pause_left_sec(self) -> int:
+        """Số giây tạm nghỉ còn lại. Mốc nằm xa hơn 2 giờ là do đồng hồ bị chỉnh lùi nên không tính."""
+        until = self._pause_until
+        if until is None:
+            return 0
+        left = (until - self._trusted_now()).total_seconds()
+        return int(left) if 0 < left <= PAUSE_MAX_MIN * 60 + 5 else 0
+
+    def _start_pause(self, minutes: int):
+        self._set_pause(self._trusted_now() + dt.timedelta(minutes=min(max(minutes, 1), PAUSE_MAX_MIN)))
+        self.locked = self._locked_by_quota = self._locked_by_schedule = False
+        self.tracker.cancel_grace()   # hết tạm nghỉ mà đã quá hạn mức thì vẫn có 60 giây lưu bài
+        self.record_alert("paused", subject=f"{minutes}m")
+        self._flush_os_dns_cache()
+        print(f"[CMD] Phụ huynh cho tạm nghỉ {minutes} phút: dừng toàn bộ kiểm soát.")
+
+    def _end_pause(self):
+        self._set_pause(None)
+        self.record_alert("resumed")
+        self._flush_os_dns_cache()
+        print("[OGK] Hết tạm nghỉ, luật được áp dụng trở lại.")
+
+    def _paused_tick(self) -> bool:
+        """Đang tạm nghỉ: chỉ tiến đồng hồ, không đếm giờ, không chặn, không ghi nhận ứng dụng."""
+        with self._state_lock:
+            if self._pause_until is None:
+                return False
+            if self.pause_left_sec() <= 0:
+                self._end_pause()
+                return False
+            # «Khóa máy» đã kết thúc tạm nghỉ, nên cờ khóa còn lại chỉ do giảm giờ hoặc khôi phục bộ đếm
+            self.locked = self._locked_by_quota = self._locked_by_schedule = False
+        for etype, subj in self.tracker.tick(True, 0):
+            if etype == "day_rollover":
+                self._on_day_rollover()
+            else:
+                self.record_alert(etype, subject=subj)
+                self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
+        # Danh sách rỗng: chốt thời lượng các ứng dụng đang mở rồi ngừng theo dõi
+        self.apps.enforce_once(self.policy, locked=False, used_today_min=0, processes=[], on_stop=self._on_app_stop)
+        return True
+
+    def _on_day_rollover(self):
+        self.extra_min = 0
+        self._schedule_override_slot = None
+        self.apps.reset_daily()
+        if self._locked_by_quota:
+            self.locked = False
+            self._locked_by_quota = False
+        self._persist_daily_state()
 
     def _tray_alive(self) -> bool:
         return self._tray_mono is not None and time.monotonic() - self._tray_mono <= TRAY_ALIVE_SEC
@@ -360,6 +424,7 @@ class AgentRunner:
                 if flim > 0 and fused >= flim:
                     fun_blocked = True
         return {
+            "paused": self.pause_left_sec() > 0,
             "locked": self.locked,
             "daily_exhausted": daily_exhausted,
             "fun_blocked": fun_blocked,
@@ -391,7 +456,7 @@ class AgentRunner:
         if self._dns_system_enabled or not (self.manage_dns or self.hosts_fallback):
             return
         st = self._dns_runtime_state()
-        active = bool(st["daily_exhausted"] or st["fun_blocked"])
+        active = "paused" if st.get("paused") else bool(st["daily_exhausted"] or st["fun_blocked"])
         if active != self._hosts_limit_active:
             self._hosts_limit_active = active
             self._sync_hosts_blocklist()
@@ -479,7 +544,7 @@ class AgentRunner:
                 "kind": kind,
                 "subject": subject,
                 "detail": detail,
-                "ts": dt.datetime.now().strftime("%H:%M:%S"),
+                "ts": self.tracker.now_local().strftime("%H:%M:%S"),
             })
             if len(self._alerts) > 20:
                 self._alerts = self._alerts[-20:]
@@ -541,6 +606,7 @@ class AgentRunner:
                         "extra_min": runner.extra_min,
                         "group_used_min": runner.apps.group_used_min(),
                         "locked": runner.locked,
+                        "pause_left_sec": runner.pause_left_sec(),
                         "lock_reason": lock_reason,
                         "owner_note": runner.policy.get("owner_note", "Do phụ huynh đặt"),
                         "policy_version": runner.policy.get("version", 0),
@@ -664,6 +730,7 @@ class AgentRunner:
             self.store.clear_child_data()
             self.locked = self._locked_by_quota = self._locked_by_schedule = False
             self._schedule_override_slot = None
+            self._set_pause(None)
             self.extra_min = 0
             self.tracker.reset_today()
             self.apps.reset_daily()
@@ -694,7 +761,13 @@ class AgentRunner:
                 self._applied_cmd_ids.add(cid_int)
                 self.pending_acks.append(cid_int)
 
-            if ctype == "lock":
+            if ctype == "pause":
+                self._start_pause(int(cmd.get("minutes") or PAUSE_MAX_MIN))
+            elif ctype == "resume":
+                if self._pause_until is not None:
+                    self._end_pause()
+            elif ctype == "lock":
+                self._set_pause(None)
                 self.locked = True
                 self._locked_by_quota = False
                 self._locked_by_schedule = False
@@ -824,9 +897,12 @@ class AgentRunner:
             self._register_win_console_cleanup()
             self._start_ipc()
             if not self.sync_policy_now():
-                pol, _ = self.net.get_effective_policy()
+                pol, status = self.net.get_effective_policy()
                 if pol:
                     self.policy = pol
+                elif status == "bad_signature":
+                    print("[OGK] CẢNH BÁO: chính sách lưu trên máy sai chữ ký nên bị từ chối, tạm dùng luật mặc định.")
+                    self.record_alert("policy_rejected")
             dns_started = False
             try:
                 self.dns.start()
@@ -847,18 +923,14 @@ class AgentRunner:
             while not self.stop_event.is_set():
                 now_local = self.tracker.now_local()
                 self._check_tray()
-                self.enforce_schedule_lock(now_local)
+                paused = self._paused_tick()
+                if not paused:
+                    self.enforce_schedule_lock(now_local)
                 base_lim = self._base_daily_limit_min(now_local)
-                evs = self.tracker.tick(self.locked, base_lim, self.extra_min)
+                evs = [] if paused else self.tracker.tick(self.locked, base_lim, self.extra_min)
                 for etype, subj in evs:
                     if etype == "day_rollover":
-                        self.extra_min = 0
-                        self._schedule_override_slot = None
-                        self.apps.reset_daily()
-                        if self._locked_by_quota:
-                            self.locked = False
-                            self._locked_by_quota = False
-                        self._persist_daily_state()
+                        self._on_day_rollover()
                         continue
                     if etype == "locked":
                         self.locked = True
@@ -871,6 +943,9 @@ class AgentRunner:
                     if etype in ("quota_warning", "locked", "clock_anomaly"):
                         self.record_alert(etype, subject=subj)
                     self.store.enqueue_event(make_event_id(), etype, subject=subj, policy_id=self.policy.get("version"))
+
+                if self.tracker.eye_rest_due(bool(self.policy.get("eye_rest", False))):
+                    self.record_alert("eye_rest")   # chỉ nhắc trên máy, không gửi lên máy chủ (NT2)
 
                 eff_lim = max(0, base_lim + self.extra_min) if base_lim > 0 else 0
                 eff_policy = {
@@ -887,16 +962,17 @@ class AgentRunner:
                     )
                     self.record_alert("blocked_app", subject=app["exe"], detail=reason)
 
-                self.apps.enforce_once(
-                    eff_policy,
-                    locked=self.locked,
-                    used_today_min=int(self.tracker.used_today_sec // 60),
-                    now_local=now_local,
-                    on_block=_on_app_block,
-                    on_stop=self._on_app_stop,
-                    on_start=self._on_app_start,
-                    daily_exhausted=daily_exhausted,
-                )
+                if not paused:
+                    self.apps.enforce_once(
+                        eff_policy,
+                        locked=self.locked,
+                        used_today_min=int(self.tracker.used_today_sec // 60),
+                        now_local=now_local,
+                        on_block=_on_app_block,
+                        on_stop=self._on_app_stop,
+                        on_start=self._on_app_start,
+                        daily_exhausted=daily_exhausted,
+                    )
 
                 now_m = time.monotonic()
                 if self.manage_dns and dns_started and now_m - last_net_check >= 15.0:

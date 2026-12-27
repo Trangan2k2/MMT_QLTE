@@ -34,7 +34,7 @@
   <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}
  <p class="mute small">Dải trên là 24 giờ trong ngày, vạch đen là bây giờ.</p></div>
 {% if anomalies %}<div class="card" style="border-left:4px solid var(--amber)"><h2>Cảnh báo hệ thống (7 ngày qua)</h2>
- {% for an in anomalies %}<div class="row"><span class="grow"><b>{{ "Lệch / chỉnh giờ hệ thống" if an.type == "clock_anomaly" else "Dịch vụ Agent bị dừng" }}</b>{% if an.subject %} · {{ an.subject }}{% endif %}</span><span class="mute small">{{ an.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
+ {% for an in anomalies %}<div class="row"><span class="grow"><b>{{ "Lệch / chỉnh giờ hệ thống" if an.type == "clock_anomaly" else "Agent đã được gỡ cài đặt" if an.subject == "uninstalled" else "Dịch vụ Agent bị dừng" }}</b>{% if an.subject %} · {{ an.subject }}{% endif %}</span><span class="mute small">{{ an.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 <p class="note">Phần mềm chỉ ghi tổng thời lượng để áp hạn mức. Không lưu nội dung con làm trong app, không ảnh màn hình.</p>
 
 {% elif tab == "apps" %}
@@ -45,6 +45,9 @@
  <label>Ngày thường (T2–T6) <input type="number" name="weekday" min="0" max="1440" value="{{ pol.get('weekday_limit_min', pol.daily_limit_min) }}" aria-label="Phút ngày thường"> phút</label>
  <label>Cuối tuần (T7–CN) <input type="number" name="weekend" min="0" max="1440" value="{{ pol.get('weekend_limit_min', pol.daily_limit_min) }}" aria-label="Phút cuối tuần"> phút</label>
  <button class="btn">Lưu giới hạn</button></form>
+<form class="card row" method="post" action="/children/{{ c.id }}/eye-rest"><input type="hidden" name="csrf" value="{{ csrf }}">
+ <div class="grow"><b>Nhắc nghỉ mắt 20-20-20</b><p class="mute small">Sau mỗi 20 phút nhìn màn hình, nhắc {{ c.name }} nhìn xa khoảng 6 mét trong 20 giây. Chỉ nhắc, không khóa máy và không ghi nhận.</p></div>
+ <label><input type="checkbox" name="enabled" value="1" {{ 'checked' if pol.get('eye_rest') }} style="width:1.3rem;height:1.3rem"> Bật</label><button class="btn ghost">Lưu</button></form>
 <div class="card"><h2>Nhóm và khung giờ</h2>
 {% for g in gs %}<form class="row" method="post" action="/children/{{ c.id }}/groups"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="gid" value="{{ g.id }}">
  <b class="grow">{{ g.name }}</b>
@@ -225,6 +228,7 @@
 {% elif tab == "remote" %}
 <h1>Điều khiển từ xa</h1>
 <p class="mute">Lệnh tới máy đang online trong vài giây. Máy ngoại tuyến sẽ nhận khi kết nối lại. Mọi lệnh đều được ghi nhật ký và bé thấy thông báo trên máy.</p>
+{% if pause_left %}<p class="card" role="status"><b>Đang tạm nghỉ:</b> mọi kiểm soát đã dừng, còn {{ pause_left|hm }}. Luật tự áp dụng lại khi hết giờ.</p>{% endif %}
 <div class="card"><h2>Thiết bị</h2>{% for d in devs %}<div class="row">
  <div class="grow"><b>{{ d.name }}</b>
   <p class="mute small">{% if d.last_seen %}Hoạt động cuối: {{ d.last_seen.strftime("%d/%m %H:%M") }}{% else %}Chưa ghi nhận hoạt động{% endif %}</p></div>
@@ -241,6 +245,9 @@
  <form method="post" action="/children/{{ c.id }}/command"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="unlock"><button class="btn ghost">Mở khóa</button></form>
  <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="add_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút cộng"> phút <button class="btn">Cộng thêm giờ</button></form>
  <form method="post" action="/children/{{ c.id }}/command" class="row" style="border:0;padding:0"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="sub_time"><input type="number" name="minutes" value="15" min="1" max="240" aria-label="Số phút giảm"> phút <button class="btn ghost">Giảm giờ</button></form></div>
+<div class="card row"><div class="grow"><b>Tạm nghỉ của phụ huynh</b>
+ <p class="mute small">Dừng giới hạn giờ, chặn ứng dụng, lọc web và ghi nhận hoạt động trong 2 giờ. Việc tạm nghỉ được ghi nhật ký và {{ c.name }} thấy thông báo.</p></div>
+ <form method="post" action="/children/{{ c.id }}/command"{% if not pause_left %} onsubmit="return confirm('Tạm dừng toàn bộ kiểm soát trong 2 giờ?')"{% endif %}><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="{{ 'resume' if pause_left else 'pause' }}"><button class="btn ghost">{{ "Kết thúc tạm nghỉ" if pause_left else "Tạm nghỉ 2 giờ" }}</button></form></div>
 
 {% elif tab == "profile" %}
 <h1>Hồ sơ &amp; Độ tuổi</h1>
@@ -254,7 +261,7 @@
  <p class="mute small">Địa chỉ Server cần nhập trên máy của bé: <b>{{ server_url }}</b></p>
  <form method="post" action="/children/{{ c.id }}/enroll"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Tạo mã ghép đôi</button></form></div>
 <div class="card"><h2>Nhật ký thay đổi luật</h2><p class="mute small">{{ c.name }} cũng xem được nhật ký này.</p>
-{% for l in log %}<div class="row"><span class="grow">{{ l.action }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>
+{% for l in log %}<div class="row"><span class="grow">{{ l.action|action_vi }}{% if l.what %} · {{ l.what|join(", ") }}{% endif %}</span><span class="mute small">{{ l.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>
 <form class="card" method="post" action="/children/{{ c.id }}/wipe" onsubmit="return confirm('Xóa toàn bộ dữ liệu hoạt động của {{ c.name }}? Không thể hoàn tác.')"><input type="hidden" name="csrf" value="{{ csrf }}">
  <h2>Xóa dữ liệu</h2><p class="mute">Xóa toàn bộ lịch sử hoạt động và yêu cầu của {{ c.name }}, cả trên máy của bé.</p><button class="btn danger">Xóa toàn bộ dữ liệu</button></form>
 {% endif %}
@@ -317,7 +324,7 @@
         }
       } else if (d.latest_anomaly && d.latest_anomaly.event_id !== seenAnom) {
         seenAnom = d.latest_anomaly.event_id;
-        const label = d.latest_anomaly.type === "clock_anomaly" ? "Phát hiện lệch/chỉnh giờ hệ thống" : "Dịch vụ Agent vừa bị dừng";
+        const label = d.latest_anomaly.type === "clock_anomaly" ? "Phát hiện lệch/chỉnh giờ hệ thống" : d.latest_anomaly.subject === "uninstalled" ? "Agent đã được gỡ cài đặt" : "Dịch vụ Agent vừa bị dừng";
         showBanner(`<b>Cảnh báo:</b> ${label}. <a href="/children/{{ c.id }}?tab=overview">Xem chi tiết</a>`);
       }
     } catch (_) {}

@@ -80,6 +80,9 @@ def load_key():
 KEY = load_key()
 PUB = base64.b64encode(KEY.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)).decode()
 
+PAUSE_MIN = 120   # F4: phụ huynh tạm nghỉ, dừng toàn bộ kiểm soát trong 2 giờ
+_uninstall_tickets: dict[str, tuple[int, dt.datetime]] = {}   # hash phiếu gỡ cài đặt -> (thiết bị, hạn dùng)
+
 _hits = defaultdict(list)
 def rate(key, limit, window=60):
     t = dt.datetime.now().timestamp()
@@ -106,6 +109,7 @@ def default_policy(age):
             "web": {"education": "allow", "entertainment": "limit",
                     "social": "block" if age < 12 else "limit", "games": "limit",
                     "inappropriate": "block", "unclassified": "limit" if age < 10 else "allow"},
+            "eye_rest": age <= 11,
             "safesearch": True, "exempt": ["edu.vn", "111.gov.vn", "moet.gov.vn", "chinhphu.vn"],
             "custom_block": [], "owner_note": "Do phụ huynh đặt"}
 
@@ -135,6 +139,14 @@ def changes(old, new):
     except (ValueError, TypeError):
         pass
     return [f"{old} -> {new}"] if new else [str(old)]
+
+ACTION_VI = {
+    "create_child": "Tạo hồ sơ", "policy_update": "Đổi luật", "profile_update": "Sửa hồ sơ", "data_wiped": "Xóa dữ liệu hoạt động",
+    "enroll_code_created": "Tạo mã ghép đôi", "device_enrolled": "Ghép đôi máy", "device_renamed": "Đổi tên máy", "device_revoked": "Thu hồi máy",
+    "command_lock": "Khóa máy", "command_unlock": "Mở khóa máy", "command_add_time": "Cộng thêm giờ", "command_sub_time": "Giảm giờ",
+    "command_pause": "Tạm nghỉ 2 giờ: dừng toàn bộ kiểm soát", "command_resume": "Kết thúc tạm nghỉ",
+    "request_approved": "Duyệt yêu cầu", "request_denied": "Từ chối yêu cầu", "uninstall_authorized": "Phụ huynh cho phép gỡ cài đặt",
+    "uninstall_denied": "Thử gỡ cài đặt nhưng sai mật khẩu", "agent_uninstalled": "Đã gỡ cài đặt khỏi máy"}
 
 def mins(t): h, m = t.split(":"); return int(h) * 60 + int(m)
 
@@ -214,6 +226,7 @@ def req_label(r) -> str:
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 templates.env.filters["hm"] = lambda m: f"{m // 60}g {m % 60:02d}p" if m >= 60 else f"{m}p"
 templates.env.filters["req_label"] = req_label
+templates.env.filters["action_vi"] = lambda a: ACTION_VI.get(a, a)
 def can_register(): return os.getenv("OGK_REGISTER", "open") != "closed"
 def page(request, name, status=200, **ctx):
     ctx["csrf"] = getattr(request.state, "csrf", "")
@@ -287,19 +300,27 @@ def register(request: Request, email: str = Form(...), password: str = Form(...)
     audit(db, ip(request), f"parent:{p.id}", "register", f"parent:{p.id}"); db.commit()
     return start_session(db, p)
 
-@app.post("/login")
-def login(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
-    rate("login:" + ip(request), 10)
-    p = db.scalar(select(Parent).where(Parent.email == email.lower().strip()))
-    if p and p.locked_until and p.locked_until > now():
-        return page(request, "login.html", 429, error="Tài khoản tạm khóa 15 phút do nhập sai nhiều lần")
+def verify_parent_password(db, p, password) -> int:
+    """200 đúng, 401 sai, 429 đang khóa tạm. Dùng chung cho đăng nhập và gỡ cài đặt để chung bộ đếm 5 lần sai."""
+    if p and p.locked_until and p.locked_until > now(): return 429
     if not p or not check_pw(password, p.pw_hash):
         if p:
             p.failed += 1
             if p.failed >= 5: p.locked_until, p.failed = now() + dt.timedelta(minutes=15), 0
             db.commit()
-        return page(request, "login.html", 401, error="Sai email hoặc mật khẩu")
+        return 401
     p.failed = 0; db.commit()
+    return 200
+
+@app.post("/login")
+def login(request: Request, email: str = Form(...), password: str = Form(...), db=Depends(get_db)):
+    rate("login:" + ip(request), 10)
+    p = db.scalar(select(Parent).where(Parent.email == email.lower().strip()))
+    status = verify_parent_password(db, p, password)
+    if status == 429:
+        return page(request, "login.html", 429, error="Tài khoản tạm khóa 15 phút do nhập sai nhiều lần")
+    if status != 200:
+        return page(request, "login.html", 401, error="Sai email hoặc mật khẩu")
     return start_session(db, p)
 
 @app.post("/logout")
@@ -373,7 +394,8 @@ def child_page(cid: int, request: Request, tab: str = "overview", code: str = ""
     today_base_limit = policy_daily_limit_min(pol, today_date)
     extra_today_min = child_extra_today(db, cid)
     effective_limit_today = max(0, today_base_limit + extra_today_min) if today_base_limit > 0 else 0
-    return page(request, "child.html", c=c, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
+    pause_left = max((pause_left_min(db, d.id) for d in devs_raw), default=0)
+    return page(request, "child.html", c=c, pause_left=pause_left, kids=db.scalars(select(Child).where(Child.parent_id == p.id)).all(),
                 tab=tab, pol=pol, st=st, gs=gs, nowpct=nowpct, devs=devs, online=online, reqs=reqs,
                 pending=sum(r.status == "pending" for r in reqs), anomalies=anomalies, log=log, code=code, paired=paired,
                 today_base_limit=today_base_limit, extra_today_min=extra_today_min,
@@ -455,6 +477,10 @@ async def set_limit(cid: int, request: Request, daily: int | None = Form(None), 
         dv = min(max(daily, 0), 1440)
         return await mutate(db, p, request, cid, "apps", lambda b: b.update(daily_limit_min=dv, weekday_limit_min=dv, weekend_limit_min=dv))
     raise HTTPException(422, "Thiếu giới hạn thời gian")
+
+@app.post("/children/{cid}/eye-rest")
+async def set_eye_rest(cid: int, request: Request, enabled: str = Form(""), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    return await mutate(db, p, request, cid, "apps", lambda b: b.update(eye_rest=bool(enabled)))
 
 @app.post("/children/{cid}/groups")
 async def set_group(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
@@ -598,10 +624,10 @@ async def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(veri
     return RedirectResponse(f"/children/{cid}?tab=profile", 303)
 
 @app.post("/children/{cid}/command")
-async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time", "sub_time"] = Form(...),
+async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time", "sub_time", "pause", "resume"] = Form(...),
                   minutes: int = Form(15), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     own_child(db, p, cid); sent = []
-    eff_min = min(max(minutes, 1), 240) if type in ("add_time", "sub_time") else 0
+    eff_min = min(max(minutes, 1), 240) if type in ("add_time", "sub_time") else PAUSE_MIN if type == "pause" else 0
     for d in db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)):  # noqa: E712
         cmd = Command(device_id=d.id, type=type, minutes=eff_min, created_at=now()); db.add(cmd); db.flush()
         audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}"); sent.append((d.id, cmd))
@@ -722,9 +748,51 @@ def heartbeat(b: HeartbeatIn, d=Depends(dev_auth), db=Depends(get_db)):
         c = db.get(Command, cid)
         if c and c.device_id == d.id: c.status = "done"
     cmds = db.scalars(select(Command).where(Command.device_id == d.id, Command.status == "pending")).all()
+    out = []
+    for c in cmds:
+        minutes = c.minutes
+        if c.type == "pause":   # máy vừa có mạng lại: chỉ còn nghỉ phần chưa hết của 2 giờ, tính từ lúc phụ huynh bấm
+            minutes = _pause_remaining(c)
+            if minutes <= 0: c.status = "done"; continue
+        out.append({"cmd_id": c.id, "type": c.type, "minutes": minutes})
     v = latest(db, d.child_id).version; db.commit()
     return {"latest_policy_version": v, "server_time": now().isoformat() + "Z", "tz_hours": TZ.total_seconds() / 3600,
-            "commands": [{"cmd_id": c.id, "type": c.type, "minutes": c.minutes} for c in cmds]}
+            "commands": out}
+
+class UninstallIn(BaseModel):
+    email: str = Field(max_length=120); password: str = Field(max_length=200)
+class UninstallDoneIn(BaseModel):
+    ticket: str = Field(min_length=16, max_length=100)
+
+@app.post("/api/device/uninstall")
+def uninstall_authorize(request: Request, b: UninstallIn, d=Depends(dev_auth), db=Depends(get_db)):
+    """Gỡ cài đặt hợp pháp (F4): chỉ mật khẩu của đúng phụ huynh sở hữu hồ sơ mới được chấp nhận."""
+    rate("uninstall:" + ip(request), 10)
+    owner = db.scalar(select(Parent).join(Child, Child.parent_id == Parent.id).where(
+        Child.id == d.child_id, Parent.email == b.email.lower().strip()))
+    status = verify_parent_password(db, owner, b.password)
+    if status != 200:
+        audit(db, ip(request), f"device:{d.id}", "uninstall_denied", f"child:{d.child_id}"); db.commit()
+        raise HTTPException(403 if status == 401 else 429,
+                            "Sai email hoặc mật khẩu phụ huynh" if status == 401 else "Tài khoản tạm khóa 15 phút do nhập sai nhiều lần")
+    for k in [k for k, t in _uninstall_tickets.items() if t[1] <= now()]: _uninstall_tickets.pop(k, None)
+    ticket = secrets.token_urlsafe(32)
+    _uninstall_tickets[sha(ticket)] = (d.id, now() + dt.timedelta(minutes=10))
+    audit(db, ip(request), f"parent:{owner.id}", "uninstall_authorized", f"child:{d.child_id}"); db.commit()
+    return {"ticket": ticket}
+
+@app.post("/api/device/uninstall/done")
+def uninstall_done(request: Request, b: UninstallDoneIn, db=Depends(get_db)):
+    """Máy đã gỡ xong: ghi sự kiện và thu hồi token. Phiếu dùng một lần, hết hạn sau 10 phút."""
+    rate("uninstall:" + ip(request), 10)
+    t = _uninstall_tickets.pop(sha(b.ticket), None)
+    d = db.get(Device, t[0]) if t and t[1] > now() else None
+    if not d or d.revoked: raise HTTPException(403, "Phiếu gỡ cài đặt không hợp lệ hoặc đã hết hạn")
+    d.revoked = True
+    db.add(Ev(event_id="un_" + secrets.token_hex(8), ts=now().isoformat(), device_id=d.id, child_id=d.child_id,
+              type="agent_stopped", subject="uninstalled", duration_sec=0, policy_id=latest(db, d.child_id).version))
+    audit(db, ip(request), f"device:{d.id}", "agent_uninstalled", f"child:{d.child_id}", d.name, "uninstalled"); db.commit()
+    return {"ok": True}
 
 @app.get("/api/device/policy")
 def get_policy(d=Depends(dev_auth), db=Depends(get_db)):
@@ -775,7 +843,7 @@ def me_report(d=Depends(dev_auth), db=Depends(get_db)):
 @app.get("/api/device/me/audit")
 def me_audit(d=Depends(dev_auth), db=Depends(get_db)):
     rows = db.scalars(select(Audit).where(Audit.target == f"child:{d.child_id}").order_by(Audit.id.desc()).limit(50))
-    return [{"ts": a.ts.isoformat() + "Z", "actor": a.actor, "action": a.action, "changed": changes(a.old, a.new) if a.new else []} for a in rows]
+    return [{"ts": a.ts.isoformat() + "Z", "actor": a.actor, "action": a.action, "label": ACTION_VI.get(a.action, a.action), "changed": changes(a.old, a.new) if a.new else []} for a in rows]
 
 @app.websocket("/ws/device")
 async def ws_device(ws: WebSocket):
@@ -814,8 +882,17 @@ def process_commands(db, d):   # web của bé đóng vai agent: nhận lệnh �
     for c in db.scalars(select(Command).where(Command.device_id == d.id, Command.status == "pending")): c.status = "done"
     d.last_seen = now(); db.commit()
 
+def _pause_remaining(c) -> int:
+    left = (c.created_at + dt.timedelta(minutes=c.minutes) - now()).total_seconds()
+    return max(0, -int(-left // 60))
+
+def pause_left_min(db, did) -> int:
+    """Số phút tạm nghỉ còn lại; bấm «Khóa máy» hoặc «Kết thúc tạm nghỉ» thì hết ngay."""
+    c = db.scalar(select(Command).where(Command.device_id == did, Command.type.in_(["pause", "resume", "lock"])).order_by(Command.id.desc()).limit(1))
+    return _pause_remaining(c) if c and c.type == "pause" else 0
+
 def lock_state(db, did):
-    c = db.scalar(select(Command).where(Command.device_id == did, Command.type.in_(["lock", "unlock"])).order_by(Command.id.desc()).limit(1))
+    c = db.scalar(select(Command).where(Command.device_id == did, Command.type.in_(["lock", "unlock", "pause"])).order_by(Command.id.desc()).limit(1))
     return bool(c and c.type == "lock")
 
 def extra_today(db, did):
@@ -829,7 +906,7 @@ def child_extra_today(db, cid) -> int:
 
 def kid_rev(db, d):
     reqs = db.scalars(select(Req).where(Req.device_id == d.id)).all()
-    key = f"{latest(db, d.child_id).version}|{lock_state(db, d.id)}|{extra_today(db, d.id)}|" + ",".join(f"{r.id}{r.status}" for r in reqs)
+    key = f"{latest(db, d.child_id).version}|{lock_state(db, d.id)}|{extra_today(db, d.id)}|{pause_left_min(db, d.id) > 0}|" + ",".join(f"{r.id}{r.status}" for r in reqs)
     return sha(key)[:12]
 
 @app.get("/kid")
@@ -861,7 +938,7 @@ def kid_home(request: Request, m: str = "", d=Depends(kid_of), db=Depends(get_db
     log = [dict(ts=a.ts + TZ, what=changes(a.old, a.new) if a.new else [], action=a.action)
            for a in db.scalars(select(Audit).where(Audit.target == f"child:{d.child_id}").order_by(Audit.id.desc()).limit(8))]
     return page(request, "kid.html", mode="home", child=db.get(Child, d.child_id), pol=pol, st=st, gs=gs, nowpct=nowpct,
-                limit=eff_limit, extra=extra, locked=lock_state(db, d.id), reqs=reqs, notes=notes,
+                limit=eff_limit, extra=extra, locked=lock_state(db, d.id), pause_left=pause_left_min(db, d.id), reqs=reqs, notes=notes,
                 log=log, rev=kid_rev(db, d), m=m, tz=TZ)
 
 @app.post("/kid/request")

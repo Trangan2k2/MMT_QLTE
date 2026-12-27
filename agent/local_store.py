@@ -20,7 +20,7 @@ class LocalStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._box = SecretBox(self.db_path.parent / "agent.key")
-        self.utc_now = _now_iso   # AgentRunner thay bằng đồng hồ tin cậy; dùng cho hạn chính sách ngoại tuyến
+        self.utc_now = _now_iso   # AgentRunner thay bằng đồng hồ tin cậy: giờ của sự kiện và hạn chính sách ngoại tuyến
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._init_schema()
@@ -149,7 +149,7 @@ class LocalStore:
         with self._lock:
             self.conn.execute(
                 "INSERT OR IGNORE INTO event_queue(event_id, ts, type, subject, duration_sec, policy_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (event_id, ts or (_now_iso() + "Z"), ev_type, subject[:100], max(0, int(duration_sec)), policy_id),
+                (event_id, ts or (self.utc_now() + "Z"), ev_type, subject[:100], max(0, int(duration_sec)), policy_id),
             )
             self.conn.commit()
 
