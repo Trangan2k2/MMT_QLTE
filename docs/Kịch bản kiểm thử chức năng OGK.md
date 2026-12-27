@@ -142,14 +142,14 @@ Chạy trên máy B khi agent đang bật, trong thư mục dự án. Số liệ
 
 | Cần đo | Lệnh | Ghi kết quả |
 | --- | --- | --- |
-| Độ trễ DNS có và không có agent | `python scripts/bench.py dns --direct 1.1.1.1` |  |
-| CPU, RAM lúc rảnh | `python scripts/bench.py resource --seconds 60 --label ranh` |  |
-| CPU, RAM lúc cao điểm (mở nhiều trang web cùng lúc) | `python scripts/bench.py resource --seconds 60 --label caodiem` |  |
+| Độ trễ DNS có và không có agent | `python scripts/bench.py dns --direct 1.1.1.1` | Có agent: p50 6,2 ms, p95 38,4 ms. Hỏi thẳng 1.1.1.1: p50 52,2 ms, p95 57,1 ms (60 truy vấn mỗi bên). Phép đo hỏi lặp lại 6 tên miền nên bản có agent có thể nhanh hơn nhờ bộ nhớ đệm. |
+| CPU, RAM lúc rảnh | `python scripts/bench.py resource --seconds 60 --label ranh` | CPU p50 6,2%, p95 11,1% của một nhân. RAM p50 90,2 MB, cao nhất 92,0 MB. |
+| CPU, RAM lúc cao điểm (mở nhiều trang web cùng lúc) | `python scripts/bench.py resource --seconds 60 --label caodiem` | Mở 10 trang web: CPU p50 13,2%, p95 23,6%, cao nhất 31,2% của một nhân. RAM p50 89,3 MB, cao nhất 147,4 MB ở đầu phép đo rồi giảm dần. |
 | Độ trễ đổi luật, 30 lần | `python scripts/bench.py policy --server http://IP_MÁY_A:8000 --email EMAIL_PHỤ_HUYNH --child 1` |  |
 
 Thay số 1 sau `--child` bằng số trong địa chỉ trang của bé (`/children/...`).
 
-**Wireshark (M1):** cài kèm Npcap, chọn «Adapter for loopback traffic capture», lọc `udp.port == 53`. Chạy `ipconfig /flushdns` rồi `nslookup facebook.com 127.0.0.1`. Chụp dòng truy vấn và dòng trả lời «No such name».
+**Wireshark (M1):** cài kèm Npcap, chọn «Adapter for loopback traffic capture», lọc `udp.port == 53`. Chạy `ipconfig /flushdns` rồi `nslookup facebook.com 127.0.0.1`. Chụp dòng truy vấn và dòng trả lời «No such name». Kết quả: Đạt, `facebook.com` bị trả lời «No such name» cho cả A và AAAA. Lần đo này không cài Npcap: gói tin trên loopback được bắt bằng raw socket rồi mở bằng Wireshark. Ảnh và số liệu thô của phần G nằm trong `docs/BaoCao`.
 
 **Làm sau cùng, vì xóa hết dữ liệu:** chụp xong trang «Báo cáo», vào «Hồ sơ & Độ tuổi» → «Xóa toàn bộ dữ liệu». Báo cáo trên dashboard và ở máy B đều phải trống, số phút đã dùng về 0. Kết quả: Chưa thử
 
