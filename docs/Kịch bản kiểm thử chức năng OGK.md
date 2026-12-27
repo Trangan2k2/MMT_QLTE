@@ -164,5 +164,5 @@ Thay số 1 sau `--child` bằng số trong địa chỉ trang của bé (`/chil
 - [x] C5, C8: kết quả bộ tên miền và SafeSearch
 - [x] E4: trạng thái service
 - [x] F1 đến F12: ảnh hoặc ghi chú từng cách vượt rào
-- [ ] G: ảnh Wireshark và kết quả đo
-- [ ] Kết quả `python -m pytest tests` trên Windows
+- [x] G: ảnh Wireshark và kết quả đo
+- [x] Kết quả `python -m pytest tests` trên Windows
