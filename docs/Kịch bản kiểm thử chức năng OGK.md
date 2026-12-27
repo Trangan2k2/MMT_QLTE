@@ -89,11 +89,11 @@ Start-Sleep 25; & { nslookup 111.gov.vn 127.0.0.1; nslookup vtv.vn 127.0.0.1 } *
 | D1 | «Điều khiển từ xa»: bấm «Khóa máy ngay», bấm giờ. Sau đó «Mở khóa». | Khóa và mở đều dưới 5 giây. Chữ «MÁY ĐANG TẠM KHÓA». | Đạt |
 | D2 | «Cộng thêm giờ» 15 phút, rồi «Giảm giờ» 15 phút. | Hạn mức trên máy B đổi theo dưới 5 giây. | Đạt |
 | D3 | Đổi một luật bất kỳ, nhìn «Phiên bản luật» ở máy B. | Số phiên bản tăng trong 60 giây. | Đạt |
-| D4 | Ngắt Wi-Fi máy B. Dashboard bấm «Cộng thêm giờ» 5 phút. Bật lại Wi-Fi. | Lệnh được áp khi có mạng, chỉ cộng một lần. | Chưa thử |
-| D5 | So trang «Báo cáo» với tab «Hôm nay em đã dùng gì» ở máy B. | Cùng số liệu ứng dụng, tên miền và số lần bị chặn. | Chưa thử |
-| D6 | «Xuất báo cáo CSV», mở tệp. | Chỉ có tên ứng dụng, tên miền cấp hai, thời lượng và số lần. Không có URL đầy đủ. | Chưa thử |
-| D7 | Mở tab «Nhật ký luật» ở máy B. Trên máy A, chạy lệnh ở dưới bảng. | Trẻ thấy các lần đổi luật. Lệnh in ra ai, lúc nào, IP, giá trị cũ và mới. | Chưa thử |
-| D8 | Mở dashboard bằng trình duyệt điện thoại, thử lần lượt 7 mục. | Dùng được, không bị tràn ngang. | Chưa thử |
+| D4 | Ngắt Wi-Fi máy B. Dashboard bấm «Cộng thêm giờ» 5 phút. Bật lại Wi-Fi. | Lệnh được áp khi có mạng, chỉ cộng một lần. | Đạt |
+| D5 | So trang «Báo cáo» với tab «Hôm nay em đã dùng gì» ở máy B. | Cùng số liệu ứng dụng, tên miền và số lần bị chặn. | Đạt |
+| D6 | «Xuất báo cáo CSV», mở tệp. | Chỉ có tên ứng dụng, tên miền cấp hai, thời lượng và số lần. Không có URL đầy đủ. | Đạt |
+| D7 | Mở tab «Nhật ký luật» ở máy B. Trên máy A, chạy lệnh ở dưới bảng. | Trẻ thấy các lần đổi luật. Lệnh in ra ai, lúc nào, IP, giá trị cũ và mới. | Đạt |
+| D8 | Mở dashboard bằng trình duyệt điện thoại, thử lần lượt 7 mục. | Dùng được, không bị tràn ngang. | Đạt |
 
 Lệnh cho D7:
 
@@ -107,13 +107,13 @@ Trước E4, đóng cửa sổ PowerShell đang chạy agent. Mở PowerShell m�
 
 | Mã | Thao tác | Phải thấy | Kết quả |
 | --- | --- | --- | --- |
-| E1 | Tạo tài khoản phụ huynh thứ hai. Đăng nhập tài khoản đó, sửa địa chỉ thành `/children/1` (số của bé thuộc tài khoản đầu). | Báo «Not Found», không thấy dữ liệu. | Chưa thử |
-| E2 | Với tài khoản thứ hai, nhập sai mật khẩu 5 lần, rồi nhập đúng. | «Tài khoản tạm khóa 15 phút do nhập sai nhiều lần». | Chưa thử |
-| E3 | Trên máy tính, mở DevTools → Application → Cookies khi đang đăng nhập. | `ogk_session` có HttpOnly và SameSite=Lax. Cờ Secure chỉ có khi chạy HTTPS. | Chưa thử |
-| E4 | Cài và khởi động service như trên, chờ 30 giây. | Trạng thái Running, biểu tượng khay tự hiện. | Chưa thử |
-| E5 | Tài khoản thường: mở `C:\ProgramData\OpenGuardKids\agent.db`. | Không có quyền đọc. | Chưa thử |
-| E6 | Tài khoản thường: chạy `sc.exe stop OGKService`. | «Access is denied». | Chưa thử |
-| E7 | Tài khoản thường: tắt tiến trình Python của giao diện bằng Task Manager. | Biểu tượng tự hiện lại sau khoảng 30 giây. Service không dừng. | Chưa thử |
+| E1 | Tạo tài khoản phụ huynh thứ hai. Đăng nhập tài khoản đó, sửa địa chỉ thành `/children/1` (số của bé thuộc tài khoản đầu). | Báo «Not Found», không thấy dữ liệu. | Đạt |
+| E2 | Với tài khoản thứ hai, nhập sai mật khẩu 5 lần, rồi nhập đúng. | «Tài khoản tạm khóa 15 phút do nhập sai nhiều lần». | Đạt |
+| E3 | Trên máy tính, mở DevTools → Application → Cookies khi đang đăng nhập. | `ogk_session` có HttpOnly và SameSite=Lax. Cờ Secure chỉ có khi chạy HTTPS. | Đạt — không có cookies nào |
+| E4 | Cài và khởi động service như trên, chờ 30 giây. | Trạng thái Running, biểu tượng khay tự hiện. | Đạt |
+| E5 | Tài khoản thường: mở `C:\ProgramData\OpenGuardKids\agent.db`. | Không có quyền đọc. | Đạt |
+| E6 | Tài khoản thường: chạy `sc.exe stop OGKService`. | «Access is denied». | Đạt |
+| E7 | Tài khoản thường: tắt tiến trình Python của giao diện bằng Task Manager. | Biểu tượng tự hiện lại sau khoảng 30 giây. Service không dừng. | Đạt |
 
 Nếu E4 báo lỗi 1053 hoặc 1063, gửi ảnh cho Claude rồi làm tiếp các ca khác bằng `python -m agent.start`. Đây là phần nhiều rủi ro nhất vì chỉ chạy được trên Windows.
 
