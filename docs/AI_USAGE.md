@@ -16,7 +16,7 @@ Các lần dùng AI trước 26/12/2026 do nhóm bổ sung từ lịch sử trò
 | 26/12/2026 | Claude (Opus 5.6) | Sửa các chỗ lệch đề | Mã nguồn: đồng hồ tin cậy, biểu tượng khay, `win_service.py`, ghim CA, AES-GCM, ACL, vai trò admin, `bench.py`; 21 kiểm thử mới | 107/107 kiểm thử trên Linux; chạy thật server HTTPS và agent trên Linux. **Chưa kiểm chứng trên Windows** | *(nhóm điền)* |
 | 26/12/2026 | Claude (Opus 5.6) | Viết nháp báo cáo Word | Bản nháp báo cáo, sơ đồ, ảnh chụp giao diện | Đối chiếu với mã nguồn | *(nhóm điền)* |
 | 26/12/2026 | Claude (Opus 5.6) | Soạn kịch bản kiểm thử chức năng | Kịch bản kiểm thử; phát hiện và sửa 2 lỗi: agent không khởi động được sau khi gộp nhánh, cửa sổ nhắc giờ giữ chân màn hình khóa | Tái hiện từng lỗi trước khi sửa, 123/123 kiểm thử trên Linux | *(nhóm điền)* |
-| 28/12/2026 | Claude (Opus 5.6) | Chấm thử đồ án theo đề, sửa hai lỗi, thêm ba chức năng, hoàn thiện hồ sơ | Sửa giờ của sự kiện và kiểm tra chữ ký luật đã lưu; thêm gỡ cài đặt bằng mật khẩu, tạm nghỉ của phụ huynh, nhắc nghỉ mắt; 17 kiểm thử mới; cập nhật báo cáo, README, PRIVACY, THREATMODEL | 207/207 kiểm thử trên Linux. **Chưa kiểm chứng trên Windows** | *(nhóm điền)* |
+| 28/12/2026 | Claude (Opus 5.6) | Chấm thử đồ án theo đề, sửa ba lỗi, thêm ba chức năng, hoàn thiện hồ sơ | Sửa giờ của sự kiện, kiểm tra chữ ký luật đã lưu và việc mở trùng giao diện; thêm gỡ cài đặt bằng mật khẩu, tạm nghỉ của phụ huynh, nhắc nghỉ mắt; 21 kiểm thử mới; cập nhật báo cáo, README, PRIVACY, THREATMODEL | 211/211 kiểm thử trên Linux; Claude chạy lại qua SSH trên máy ảo Windows 11: 205 đạt, 6 bỏ qua, và thử thật ba chức năng mới | *(nhóm điền)* |
 
 ## AI làm sai và cách phát hiện
 
