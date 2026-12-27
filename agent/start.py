@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import httpx
+import psutil
 
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .local_store import LocalStore
@@ -171,6 +172,35 @@ def shutdown_ipc_runner(ipc_port: int, data_dir: Path, wait_sec: float = 3.0) ->
             return True
         time.sleep(0.1)
     return check_ipc_state(ipc_port, data_dir) == "down"
+
+
+def close_leftover_windows() -> int:
+    """Đóng cửa sổ của bản agent cũ: agent đã dừng nhưng giao diện vẫn mở và sẽ bám vào bản mới bằng code cũ."""
+    me = psutil.Process()
+    keep = {me.pid} | {p.pid for p in me.parents()}   # python.exe của .venv chạy qua một tiến trình cha cùng dòng lệnh
+    closed = 0
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        cmd = proc.info["cmdline"] or []
+        if proc.pid in keep or not (proc.info["name"] or "").lower().startswith("python"):
+            continue
+        if not any(a == "-m" and b in ("agent.start", "agent.tray_ui") for a, b in zip(cmd, cmd[1:])):
+            continue
+        try:
+            proc.terminate()
+            closed += 1
+        except psutil.Error:
+            pass
+    return closed
+
+
+def stop_previous_agent(ipc_port: int, data_dir: Path, wait_sec: float = 15.0) -> bool:
+    """Dừng bản agent đang chạy (có trả lại DNS) rồi mới đóng cửa sổ cũ. False nếu bản cũ vẫn còn chạy."""
+    if check_ipc_state(ipc_port, data_dir) == "running":
+        shutdown_ipc_runner(ipc_port, data_dir, wait_sec=wait_sec)
+    if check_ipc_state(ipc_port, data_dir) != "down":
+        return False
+    close_leftover_windows()
+    return True
 
 
 def is_enrolled(
@@ -376,6 +406,7 @@ def main():
     p.add_argument("--tray-only", action="store_true", help="Chỉ mở giao diện Tray kết nối tới dịch vụ sẵn có")
     p.add_argument("--ca-file", default="", help="Tệp CA của máy chủ (PEM) để ghim chứng chỉ TLS")
     p.add_argument("--re-enroll", action="store_true", help="Xóa phiên ghép đôi cũ để nhập mã 8 ký tự mới")
+    p.add_argument("--restart", action="store_true", help="Dừng bản agent đang chạy rồi mở bản mới, giữ nguyên ghép đôi")
     args = p.parse_args()
 
     data_dir = resolve_data_dir(args.data_dir)
@@ -435,9 +466,9 @@ def main():
     if args.ca_file:
         dest = pin_server_ca(data_dir, args.ca_file, args.server.strip())
         print(f"[OGK] Đã ghim CA của máy chủ vào {dest}")
+    if (args.restart or args.re_enroll) and not stop_previous_agent(args.ipc_port, data_dir):
+        print("[OGK] Chưa dừng được bản agent cũ — hãy đóng cửa sổ của nó rồi chạy lại.", file=sys.stderr)
     if args.re_enroll:
-        if check_ipc_state(args.ipc_port, data_dir) == "running":
-            shutdown_ipc_runner(args.ipc_port, data_dir)
         db_path = data_dir / "agent.db"
         if db_path.exists():
             st = LocalStore(db_path)

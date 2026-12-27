@@ -353,7 +353,7 @@ def test_ogk_service_ps1_structure_and_balance():
     _assert_powershell_balanced(content, OGK_SERVICE_PS1.name)
 
     for token in [
-        "ValidateSet('install', 'start', 'stop', 'uninstall', 'status')",
+        "ValidateSet('install', 'start', 'stop', 'restart', 'uninstall', 'status')",
         '$ServiceName = "OGKService"',
         "Security.Principal.WindowsPrincipal",
         "WindowsBuiltInRole]::Administrator",

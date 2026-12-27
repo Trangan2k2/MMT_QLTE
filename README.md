@@ -118,6 +118,16 @@ Tắt server và agent đang chạy (`Ctrl+C`), sau đó xóa CSDL cục bộ c�
 
 ## 4. Chạy trên máy của bé — Tự động 1 lệnh duy nhất *(Chi tiết & các cờ tùy chọn)*
 
+**Cách nhanh nhất trên Windows** (cần Git for Windows và Python 3.11+): mở Git Bash trong thư mục dự án rồi chạy:
+
+```bash
+./agent_setup.sh
+```
+
+Script tự lấy code mới, tạo `.venv` và cài thư viện khi cần, dừng bản agent cũ rồi mở bản mới. Ghép đôi được giữ nguyên. Nếu `OGKService` đang chạy thì script khởi động lại service. Các cờ hay dùng: `--new` (ghép đôi lại từ đầu), `--branch <tên>` (chuyển nhánh), `--no-update` (không lấy code mới), `--server <địa chỉ>`.
+
+**Chạy thủ công từng bước:**
+
 Mở **1 terminal mới** (đã kích hoạt `.venv` như Bước 1), rồi chạy đúng 1 lệnh:
 
 ```bash

@@ -1,7 +1,7 @@
 ﻿# Quản lý vòng đời Windows Service 'OGKService' cho OpenGuard Kids
-# Hỗ trợ: install, start, stop, uninstall, status
+# Hỗ trợ: install, start, stop, restart, uninstall, status
 param(
-    [ValidateSet('install', 'start', 'stop', 'uninstall', 'status')]
+    [ValidateSet('install', 'start', 'stop', 'restart', 'uninstall', 'status')]
     [string]$Action = 'status',
     [string]$PythonExe = "python.exe",
     [string]$AgentDir = "",
@@ -93,6 +93,15 @@ function Stop-OgkService {
     Invoke-DnsScript -DnsAction 'restore'
 }
 
+function Restart-OgkService {
+    Stop-OgkService
+    # Giao diện cũ vẫn mở sau khi service dừng; đóng lại để service mở bản dùng code mới
+    Get-CimInstance Win32_Process |
+        Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match '-m agent\.(start|tray_ui)' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-OgkService
+}
+
 function Uninstall-OgkService {
     Assert-Administrator
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -139,6 +148,7 @@ switch ($Action) {
     'install'   { Install-OgkService }
     'start'     { Start-OgkService }
     'stop'      { Stop-OgkService }
+    'restart'   { Restart-OgkService }
     'uninstall' { Uninstall-OgkService }
     'status'    { Show-OgkServiceStatus }
 }
