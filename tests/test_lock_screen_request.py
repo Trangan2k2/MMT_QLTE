@@ -16,7 +16,7 @@ def app(monkeypatch):
     except tk.TclError:
         pytest.skip("không có màn hình")
     sent = []
-    monkeypatch.setattr(tray_ui.TrayApp, "_ipc_post", lambda _s, path, data: sent.append((path, data)))
+    monkeypatch.setattr(tray_ui.TrayApp, "_ipc_post", lambda _s, path, data, **_k: sent.append((path, data)))
     a = tray_ui.TrayApp(ipc_token="t", require_icon=False)
     monkeypatch.setattr(a, "_poll", lambda: None)
     a.sent = sent
@@ -112,3 +112,36 @@ def test_pinning_does_not_steal_focus():
     u32.GetWindowLongPtrW.return_value = 0
     assert pin_window_all_virtual_desktops(1, platform="win32", user32=u32)
     assert u32.SetWindowPos.call_args.args[-1] & SWP_NOACTIVATE
+
+
+def test_revoked_lock_screen_offers_pairing_instead_of_request(app):
+    _lock(app)
+    assert app._lock_ask_btn.winfo_ismapped() and not app._lock_pair_form.winfo_ismapped()
+    app.ask_more_time()
+    app._show_lock_screen("parent", 16, 15, revoked=True)   # bị thu hồi khi màn hình khóa đang mở
+    app.root.update()
+    assert app._lock_pair_form.winfo_ismapped()
+    assert not app._lock_ask_btn.winfo_ismapped() and not app._lock_form.winfo_ismapped()
+
+    app._lock_code_var.set("ABC")
+    app._lock_pair_btn.invoke()
+    assert app.sent == [] and "8 ký tự" in app._lock_msg_var.get()
+    app._lock_code_var.set(" abcd2345 ")
+    app._lock_pair_btn.invoke()
+    assert app.sent == [("/re-enroll", {"code": "ABCD2345"})]
+    assert app._lock_win.winfo_exists()   # chỉ agent mới được mở khóa, giao diện không tự đóng
+
+    app._show_lock_screen("schedule", 0, 15)   # ghép xong nhưng ngoài khung giờ: lại xin thêm giờ được
+    app.root.update()
+    assert app._lock_ask_btn.winfo_ismapped() and not app._lock_pair_form.winfo_ismapped()
+
+
+def test_pairing_error_keeps_code(app, monkeypatch):
+    def fail(*_a, **_k):
+        raise RuntimeError("Mã ghép đôi không hợp lệ")
+
+    app._show_lock_screen("parent", 0, 15, revoked=True)
+    monkeypatch.setattr(app, "_ipc_post", fail)
+    app._lock_code_var.set("ABCD2345")
+    app._submit_lock_pair()
+    assert "không hợp lệ" in app._lock_msg_var.get() and app._lock_code_var.get() == "ABCD2345"

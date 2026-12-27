@@ -24,7 +24,7 @@ import httpx
 
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .local_store import LocalStore
-from .net_client import CA_PIN_HOST_KEY, CA_PIN_NAME, AgentNetClient, current_machine_fingerprint, url_host
+from .net_client import CA_PIN_HOST_KEY, CA_PIN_NAME, AgentNetClient, current_machine_fingerprint, enroll_error_message, url_host
 from .service import AgentRunner
 from .tray_ui import TrayApp, resolve_ipc_token
 from .win_dns import DEFAULT_BACKUP_PATH, WindowsDNSManager
@@ -251,14 +251,8 @@ def enroll_device(
         child_name = res.get("child_name", "")
         device_id = res.get("device_id", "")
         return True, f"Đã ghép đôi thành công với hồ sơ {child_name} (máy #{device_id})."
-    except httpx.HTTPStatusError as e:
-        if e.response.status_code == 400:
-            return False, "Mã ghép đôi không hợp lệ, đã dùng hoặc đã quá hạn 10 phút."
-        if e.response.status_code == 429:
-            return False, "Thử quá nhiều lần, vui lòng đợi ít phút."
-        return False, f"Lỗi từ máy chủ (HTTP {e.response.status_code})."
-    except httpx.RequestError:
-        return False, f"Không kết nối được tới máy chủ {clean_url}. Hãy kiểm tra Server đã bật chưa."
+    except httpx.HTTPError as e:
+        return False, enroll_error_message(e, clean_url)
     finally:
         store.close()
 

@@ -19,6 +19,16 @@ from .local_store import LocalStore
 _SAFE_SUBJ_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+def enroll_error_message(e: httpx.HTTPError, server_url: str) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        if e.response.status_code == 400:
+            return "Mã ghép đôi không hợp lệ, đã dùng hoặc đã quá hạn 10 phút."
+        if e.response.status_code == 429:
+            return "Thử quá nhiều lần, vui lòng đợi ít phút."
+        return f"Lỗi từ máy chủ (HTTP {e.response.status_code})."
+    return f"Không kết nối được tới máy chủ {server_url}. Hãy kiểm tra Server đã bật chưa."
+
+
 def current_machine_fingerprint() -> str:
     """Định danh máy cục bộ để phát hiện agent.db bị chép từ thiết bị khác."""
     return f"{sys.platform}-{socket.gethostname()}-{uuid.getnode():012x}"
@@ -120,6 +130,11 @@ class AgentNetClient:
         self.store.set_kv("fingerprint", fingerprint)
         self.store.set_kv("machine_fp", current_machine_fingerprint())
         return data
+
+    def re_enroll(self, code: str) -> dict:
+        """Ghép đôi lại khi agent đang chạy; giữ khóa để luồng khác không xoay token cũ xen vào giữa."""
+        with self._refresh_lock:
+            return self.enroll(code, fingerprint=current_machine_fingerprint(), name=socket.gethostname() or "Máy của bé")
 
     def refresh_access_token(self, stale_token: str | None = None) -> bool:
         """Xoay token. Nhiều luồng (WS, heartbeat, IPC) có thể cùng gặp 401: chỉ luồng đầu tiên xoay thật,

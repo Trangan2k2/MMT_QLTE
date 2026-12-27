@@ -181,6 +181,14 @@ class LocalStore:
             self.conn.execute("DELETE FROM kv WHERE k IN ('daily_state', 'prev_daily_state')")
             self.conn.commit()
 
+    def clear_child_data(self):
+        """Bỏ sự kiện, chính sách và bộ đếm của hồ sơ cũ để không gửi nhầm sang hồ sơ mới."""
+        with self._lock:
+            self.conn.execute("DELETE FROM kv WHERE k IN ('daily_state', 'prev_daily_state')")
+            self.conn.execute("DELETE FROM policy_cache")
+            self.conn.execute("DELETE FROM event_queue")
+            self.conn.commit()
+
     def clear_enrollment(self, keep_server_url: bool = True):
         keys = [
             "device_id",

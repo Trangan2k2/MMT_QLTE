@@ -233,6 +233,7 @@ class TrayApp:
         self._lock_maintain_job: str | None = None
         self._lock_respawned = False
         self._lock_form: tk.Frame | None = None
+        self._lock_revoked = False
         self._dialog_open = False
         self._time_warning: tk.Toplevel | None = None
         self._kbd_blocker = KeyboardLockBlocker()
@@ -260,6 +261,7 @@ class TrayApp:
         self._lock_minutes_var = tk.StringVar(value="15")
         self._lock_reason_var = tk.StringVar(value="")
         self._lock_msg_var = tk.StringVar(value="")
+        self._lock_code_var = tk.StringVar(value="")
 
         tk.Label(self.root, text="Người Bạn Đồng Hành", font=("Segoe UI", 14, "bold")).pack(pady=(10, 2))
         tk.Label(self.root, textvariable=self.status_var, fg="#0f766e", font=("Segoe UI", 11, "bold")).pack(pady=2)
@@ -424,10 +426,10 @@ class TrayApp:
                 r = cli.get(f"{self.base}{path}", headers=self.headers)
         return r
 
-    def _ipc_post(self, path: str, payload: dict) -> httpx.Response:
+    def _ipc_post(self, path: str, payload: dict, timeout: float = 5.0) -> httpx.Response:
         if not self.headers.get("X-IPC-Token"):
             self._refresh_headers()
-        with httpx.Client(trust_env=False, timeout=5.0) as cli:
+        with httpx.Client(trust_env=False, timeout=timeout) as cli:
             r = cli.post(f"{self.base}{path}", headers=self.headers, json=payload)
             if r.status_code == 403 and not self._explicit_token:
                 self._refresh_headers()
@@ -602,22 +604,25 @@ class TrayApp:
             box, textvariable=self._lock_usage_var, fg="#5eead4", bg="#0f172a",
             font=("Segoe UI", 12, "bold"),
         ).pack(pady=(0, 24))
-        tk.Button(
+        self._lock_ask_btn = tk.Button(
             box, text="Xin thêm giờ / Gửi lời nhắn cho bố mẹ", command=self.ask_more_time,
             bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=10,
-        ).pack()
-        tk.Label(
+        )
+        self._lock_pair_form = self._build_lock_pair_form(box)
+        self._lock_msg_label = tk.Label(
             box, textvariable=self._lock_msg_var, fg="#fde68a", bg="#0f172a",
             font=("Segoe UI", 12), wraplength=600, justify="center",
-        ).pack(pady=(14, 0))
+        )
+        self._lock_msg_label.pack(pady=(14, 0))
         self._lock_form = self._build_lock_form(box)
+        self._layout_lock_actions()
 
         self._lock_win = win
         win.update_idletasks()
         if sys.platform == "win32":
             pin_window_all_virtual_desktops(self._lock_hwnd())
         win.lift()
-        win.focus_force()
+        (self._lock_code_entry if self._lock_revoked else win).focus_force()
         if self._lock_maintain_job is not None:
             try:
                 self.root.after_cancel(self._lock_maintain_job)
@@ -644,7 +649,59 @@ class TrayApp:
             entry.bind("<Return>", lambda _e: self._submit_lock_request())
         return form
 
+    def _build_lock_pair_form(self, box: tk.Frame) -> tk.Frame:
+        """Thiết bị đã bị thu hồi: phụ huynh không mở khóa từ xa được nữa nên phải ghép đôi lại ngay tại đây."""
+        form = tk.Frame(box, bg="#0f172a")
+        tk.Label(
+            form, fg="#cbd5e1", bg="#0f172a", font=("Segoe UI", 12), wraplength=600, justify="center",
+            text=(
+                "Máy này không còn ghép đôi với tài khoản của bố mẹ.\n"
+                "Nhờ bố mẹ tạo mã ghép đôi mới ở mục «Hồ sơ & Độ tuổi» rồi nhập vào đây.\n"
+                "Khi ghép đôi lại, ứng dụng tiếp tục ghi nhận tên ứng dụng, số phút dùng và tên miền như trước."
+            ),
+        ).pack(pady=(0, 12))
+        row = tk.Frame(form, bg="#0f172a")
+        row.pack()
+        self._lock_code_entry = tk.Entry(
+            row, textvariable=self._lock_code_var, width=12, font=("Consolas", 18), justify="center"
+        )
+        self._lock_code_entry.pack(side="left", padx=(0, 10))
+        self._lock_code_entry.bind("<Return>", lambda _e: self._submit_lock_pair())
+        self._lock_pair_btn = tk.Button(
+            row, text="Đồng ý & Ghép đôi lại", command=self._submit_lock_pair,
+            bg="#0f766e", fg="white", font=("Segoe UI", 12, "bold"), padx=18, pady=6,
+        )
+        self._lock_pair_btn.pack(side="left")
+        return form
+
+    def _layout_lock_actions(self):
+        """Đã bị thu hồi thì xin thêm giờ không tới được bố mẹ: thay bằng ô nhập mã ghép đôi."""
+        shown, hidden = self._lock_ask_btn, self._lock_pair_form
+        if self._lock_revoked:
+            shown, hidden = hidden, shown
+            self._lock_form.pack_forget()
+        hidden.pack_forget()
+        shown.pack(before=self._lock_msg_label)
+
+    def _submit_lock_pair(self):
+        code = self._lock_code_var.get().strip().upper()
+        if len(code) != 8:
+            self._lock_msg_var.set("Mã ghép đôi gồm 8 ký tự.")
+            return
+        self._lock_msg_var.set("Đang ghép đôi...")
+        self.root.update_idletasks()
+        try:
+            self._ipc_post("/re-enroll", {"code": code}, timeout=20.0)
+        except Exception as e:
+            self._lock_msg_var.set(f"Chưa ghép đôi được: {e}")
+            return
+        self._lock_code_var.set("")
+        self._lock_msg_var.set("Đã ghép đôi lại. Máy sẽ mở khóa nếu đang trong khung giờ cho phép.")
+
     def _open_lock_form(self):
+        if self._lock_revoked:
+            self._lock_code_entry.focus_force()
+            return
         self._lock_msg_var.set("")
         self._lock_form.pack(pady=(14, 0))
         self._lock_reason_entry.focus_force()
@@ -679,7 +736,7 @@ class TrayApp:
         except (KeyError, tk.TclError):
             pass
 
-    def _show_lock_screen(self, lock_reason: str, used: int, lim: int):
+    def _show_lock_screen(self, lock_reason: str, used: int, lim: int, revoked: bool = False):
         headline, detail = format_lock_screen_copy(lock_reason, used, lim)
         self._lock_title_var.set(headline)
         self._lock_desc_var.set(detail)
@@ -687,7 +744,13 @@ class TrayApp:
         self._kbd_blocker.start()
         self._close_time_warning()
 
+        changed, self._lock_revoked = revoked != self._lock_revoked, revoked
         if self._lock_win is not None and self._lock_win.winfo_exists():
+            if changed:
+                self._layout_lock_actions()
+                if revoked:
+                    self._lock_msg_var.set("")
+                    self._lock_code_entry.focus_force()
             if not self._dialog_open:
                 self._lock_win.lift()
                 self._lock_win.attributes("-topmost", True)
@@ -771,7 +834,7 @@ class TrayApp:
                 self.icon.update("Người Bạn Đồng Hành · " + ("máy đang khóa" if locked else left), locked)
                 self._handle_alerts(d.get("alerts") or [])
                 if locked:
-                    self._show_lock_screen(lock_reason, used, lim)
+                    self._show_lock_screen(lock_reason, used, lim, auth_revoked)
                 else:
                     self._hide_lock_screen()
             elif r.status_code == 403:

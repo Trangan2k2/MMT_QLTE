@@ -21,7 +21,7 @@ from .app_controller import AppController
 from .config import DEFAULT_DATA_DIR, DEFAULT_SERVER_URL, LOCAL_IPC_PORT
 from .dns_proxy import DNSProxyServer, collect_blocked_domains, make_event_id
 from .local_store import LocalStore
-from .net_client import AgentNetClient
+from .net_client import AgentNetClient, enroll_error_message
 from .screen_time import ScreenTimeTracker, windows_idle_seconds, windows_session_locked
 from .win_acl import harden_data_dir
 from .win_dns import WindowsDNSManager
@@ -620,6 +620,12 @@ class AgentRunner:
                     if err:
                         payload["error"] = err
                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode())
+                elif self.path == "/re-enroll":
+                    ok, msg = runner.re_enroll(str(data.get("code", "")))
+                    self.send_response(200 if ok else 400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"ok": ok, "message" if ok else "error": msg}, ensure_ascii=False).encode())
                 elif self.path == "/shutdown":
                     if not secrets.compare_digest(self.headers.get("X-Admin-Token", ""), runner.admin_token):
                         self.send_response(403)
@@ -642,6 +648,36 @@ class AgentRunner:
 
         self._ipc_srv = _ReusableHTTPServer(("127.0.0.1", self.ipc_port), Handler)
         threading.Thread(target=self._ipc_srv.serve_forever, daemon=True).start()
+
+    def re_enroll(self, code: str) -> tuple[bool, str]:
+        """Ghép đôi lại từ màn hình khóa. Chỉ khi thiết bị đã bị thu hồi, và chỉ mở khóa sau khi máy chủ nhận mã mới."""
+        if not self.net.auth_revoked:
+            return False, "Máy vẫn đang được ghép đôi, không cần ghép lại."
+        code = code.strip().upper()
+        if len(code) != 8:
+            return False, "Mã ghép đôi gồm 8 ký tự."
+        with self._state_lock:
+            try:
+                res = self.net.re_enroll(code)
+            except httpx.HTTPError as e:
+                return False, enroll_error_message(e, self.net.server_url)
+            self.store.clear_child_data()
+            self.locked = self._locked_by_quota = self._locked_by_schedule = False
+            self._schedule_override_slot = None
+            self.extra_min = 0
+            self.tracker.reset_today()
+            self.apps.reset_daily()
+            # CSDL máy chủ có thể đã làm mới: mã lệnh và phiên bản chính sách đếm lại từ đầu
+            self._applied_cmd_ids.clear()
+            self.pending_acks.clear()
+            self.policy = dict(DEFAULT_POLICY)
+            self._persist_daily_state()
+        if not self.sync_policy_now():   # nhịp tim kế tiếp sẽ tải lại
+            print("[OGK] Đã ghép đôi lại nhưng chưa tải được chính sách mới.")
+        self._sync_hosts_blocklist()
+        self._flush_os_dns_cache()
+        self.enforce_schedule_lock()   # ngoài khung giờ của chính sách mới thì vẫn khóa
+        return True, f"Đã ghép đôi với hồ sơ {res.get('child_name', '')}."
 
     def _apply_command(self, cmd: dict):
         with self._state_lock:

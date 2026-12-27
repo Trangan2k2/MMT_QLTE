@@ -80,6 +80,11 @@ class ScreenTimeTracker:
         epoch = self._trusted_epoch + (self._mono() - self._trusted_mono)
         return dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).replace(tzinfo=None).isoformat()
 
+    def reset_today(self):
+        self.used_today_sec = 0.0
+        self.warned_marks.clear()
+        self._grace_started_mono = None
+
     def tick(self, locked: bool, daily_limit_min: int, extra_min: int = 0) -> list[tuple[str, str]]:
         """Cập nhật bộ đếm, trả về danh sách sự kiện/cảnh báo phát sinh."""
         events: list[tuple[str, str]] = []
@@ -99,9 +104,7 @@ class ScreenTimeTracker:
         trusted_day = self.now_local().date()
         if trusted_day > self.current_day:
             self.current_day = trusted_day
-            self.used_today_sec = 0.0
-            self.warned_marks.clear()
-            self._grace_started_mono = None
+            self.reset_today()
             events.append(("day_rollover", trusted_day.isoformat()))
 
         # Khoảng trống dài hơn ngưỡng nghỉ nghĩa là máy vừa ngủ/ngủ đông, không phải thời gian sử dụng
