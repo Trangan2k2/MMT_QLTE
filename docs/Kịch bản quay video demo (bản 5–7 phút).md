@@ -36,13 +36,13 @@ OGK_SECURE=1 uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-certfile cert
 
 **Điện thoại:** cùng mạng với máy phụ huynh, đăng nhập sẵn dashboard, bật quay màn hình và tắt thông báo.
 
-**Đo lại độ trễ:** trên máy của bé, khi agent đang chạy, mở PowerShell quyền Administrator:
+**Đo độ trễ (không bắt buộc đo lại):** trên máy của bé, khi agent đang chạy, mở PowerShell quyền Administrator:
 
 ```powershell
 python scripts\bench.py policy --server https://IP_MÁY_PHỤ_HUYNH:8443 --ca-file ca.pem --email EMAIL --child MÃ_SỐ_BÉ
 ```
 
-Giữ lại tệp trong `results\`. Nếu số đo khác 0,1 giây thì sửa lời và trang số liệu ở cảnh 9.
+Đã đo ngày 28/12: p50 = 32,5 ms, p95 = 62,6 ms, số liệu thô ở `docs/BaoCao/so_lieu/policy_https.csv`. Nếu đo lại, thay tệp này rồi sửa số trong báo cáo và trang số liệu ở cảnh 9.
 
 **Thứ tự quay:** cảnh 2 trước, rồi cài service như bản dài, sau đó các cảnh còn lại. Quay cảnh 7 sau cùng vì có chỉnh đồng hồ.
 
@@ -194,14 +194,14 @@ Giữ lại tệp trong `results\`. Nếu số đo khác 0,1 giây thì sửa l�
 | --- | --- |
 | 23/23 | miền cần chặn đều bị chặn |
 | 0/20 | trang giáo dục bị chặn nhầm |
-| ≈ 0,1 giây | luật mới có hiệu lực (p95, 30 lần đo, máy ảo Windows 11) |
+| ≈ 0,06 giây | luật mới có hiệu lực (p95, 30 lần đo qua HTTPS, máy ảo Windows 11) |
 | 211 | kiểm thử tự động đạt trên Linux; Windows: 205 đạt, 6 bỏ qua |
 
 **Trang giới hạn:** «Truy cập bằng địa chỉ IP», «VPN (mới phân tích, chưa thử)», «Hỏi thẳng DNS ngoài như 8.8.8.8», «Mới thử trên một máy ảo».
 
 **Trang kết:** tên cả nhóm và địa chỉ mã nguồn.
 
-> **Duy:** Khi đo, 23 trên 23 miền cần chặn đều bị chặn, không chặn nhầm trang giáo dục nào. Luật mới có hiệu lực sau khoảng 0,1 giây.
+> **Duy:** Khi đo, 23 trên 23 miền cần chặn đều bị chặn, không chặn nhầm trang giáo dục nào. Luật mới có hiệu lực sau chưa tới 0,1 giây.
 >
 > **An:** Vẫn còn giới hạn: truy cập bằng địa chỉ IP, dùng VPN, hoặc tự hỏi thẳng DNS bên ngoài thì có thể vượt qua. Hướng tiếp theo là lọc sâu hơn bằng Windows Filtering Platform.
 >
