@@ -86,9 +86,9 @@ Start-Sleep 25; & { nslookup 111.gov.vn 127.0.0.1; nslookup vtv.vn 127.0.0.1 } *
 
 | Mã | Thao tác | Phải thấy | Kết quả |
 | --- | --- | --- | --- |
-| D1 | «Điều khiển từ xa»: bấm «Khóa máy ngay», bấm giờ. Sau đó «Mở khóa». | Khóa và mở đều dưới 5 giây. Chữ «MÁY ĐANG TẠM KHÓA». | Chưa thử |
-| D2 | «Cộng thêm giờ» 15 phút, rồi «Giảm giờ» 15 phút. | Hạn mức trên máy B đổi theo dưới 5 giây. | Chưa thử |
-| D3 | Đổi một luật bất kỳ, nhìn «Phiên bản luật» ở máy B. | Số phiên bản tăng trong 60 giây. | Chưa thử |
+| D1 | «Điều khiển từ xa»: bấm «Khóa máy ngay», bấm giờ. Sau đó «Mở khóa». | Khóa và mở đều dưới 5 giây. Chữ «MÁY ĐANG TẠM KHÓA». | Đạt |
+| D2 | «Cộng thêm giờ» 15 phút, rồi «Giảm giờ» 15 phút. | Hạn mức trên máy B đổi theo dưới 5 giây. | Đạt |
+| D3 | Đổi một luật bất kỳ, nhìn «Phiên bản luật» ở máy B. | Số phiên bản tăng trong 60 giây. | Đạt |
 | D4 | Ngắt Wi-Fi máy B. Dashboard bấm «Cộng thêm giờ» 5 phút. Bật lại Wi-Fi. | Lệnh được áp khi có mạng, chỉ cộng một lần. | Chưa thử |
 | D5 | So trang «Báo cáo» với tab «Hôm nay em đã dùng gì» ở máy B. | Cùng số liệu ứng dụng, tên miền và số lần bị chặn. | Chưa thử |
 | D6 | «Xuất báo cáo CSV», mở tệp. | Chỉ có tên ứng dụng, tên miền cấp hai, thời lượng và số lần. Không có URL đầy đủ. | Chưa thử |
