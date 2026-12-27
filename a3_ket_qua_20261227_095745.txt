@@ -1,0 +1,96 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261227095745
+Username: DESKTOP-LAMU67S\dono
+RunAs User: DESKTOP-LAMU67S\dono
+Configuration Name: 
+Machine: DESKTOP-LAMU67S (Microsoft Windows NT 10.0.26100.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File C:\Users\dono\MMT_QLTE\scripts\test_a3.ps1 -Minutes 5
+Process ID: 1784
+PSVersion: 5.1.26100.1591
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.1591
+BuildVersion: 10.0.26100.1591
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+
+=== 1. Dọn agent cũ ===
+[OGK-DNS] Da khôi ph?c DHCP DNS cho 'Tailscale'.
+[OGK-DNS] Da khôi ph?c DHCP DNS cho 'Ethernet'.
+[OGK-DNS] Da xóa file backup C:\ProgramData\OpenGuardKids\dns_backup.json
+[OGK-DNS] Da g? Firewall rule ch?n DoH/DoT.
+[ĐẠT ] Máy này đang dùng mã đã sửa
+[ĐẠT ] Có mạng trước khi bật agent
+
+=== 2. Bật agent ===
+[LÀM] Agent mở trong một cửa sổ PowerShell mới. Nếu nó hỏi mã ghép đôi thì nhập mã. Script chờ tối đa 5 phút.
+[ĐẠT ] Agent đã trỏ DNS Windows về 127.0.0.1
+
+=== 3. Kiểm tra lọc DNS ===
+[ĐẠT ] vnexpress.net mở được (proxy trả: OK)
+[ĐẠT ] wikipedia.org mở được (proxy trả: OK)
+[HỎNG] youtube.com bị chặn (proxy trả: OK)
+
+=== 4. Gây lại lỗi và theo dõi 5 phút ===
+[LÀM] Trong lúc chờ, mở trình duyệt: vào vnexpress.net, rồi youtube.com, rồi vài trang được phép khác.
+  09:58:07 vẫn bình thường
+  09:58:22 vẫn bình thường
+  09:58:37 vẫn bình thường
+  09:58:52 vẫn bình thường
+  09:59:07 vẫn bình thường
+  09:59:22 vẫn bình thường
+  09:59:37 vẫn bình thường
+  09:59:53 vẫn bình thường
+  10:00:08 vẫn bình thường
+  10:00:23 vẫn bình thường
+  10:00:39 vẫn bình thường
+  10:00:54 vẫn bình thường
+  10:01:09 vẫn bình thường
+  10:01:24 vẫn bình thường
+  10:01:39 vẫn bình thường
+  10:01:54 vẫn bình thường
+  10:02:10 vẫn bình thường
+  10:02:25 vẫn bình thường
+  10:02:40 vẫn bình thường
+  10:02:55 vẫn bình thường
+[ĐẠT ] Mạng không chết khi agent đang chạy
+[ĐẠT ] Trình duyệt chạy đúng (người thử xác nhận)
+
+=== 5. Đóng agent ===
+[LÀM] Bấm X để đóng cửa sổ PowerShell đang chạy agent (không phải cửa sổ này).
+[ĐẠT ] Agent đã tắt hẳn
+[HỎNG] DNS Windows đã trở về như cũ Tailscale, Ethernet
+PS>TerminatingError(Resolve-DnsName): "The running command stopped because the preference variable "ErrorActionPreference" or common parameter is set to Stop: vnexpress.net : An existing connection was forcibly closed by the remote host"
+[HỎNG] Có mạng sau khi đóng agent
+
+--- Thông tin chẩn đoán ---
+DNS của 'Tailscale': 127.0.0.1
+DNS của 'Ethernet': 127.0.0.1
+DNS của 'Loopback Pseudo-Interface 1':
+Đang tắt agent và trả DNS về để máy có mạng lại...
+[OGK-DNS] Da khôi ph?c DHCP DNS cho 'Tailscale'.
+[OGK-DNS] Da khôi ph?c DHCP DNS cho 'Ethernet'.
+[OGK-DNS] Da xóa file backup C:\ProgramData\OpenGuardKids\dns_backup.json
+[OGK-DNS] Da g? Firewall rule ch?n DoH/DoT.
+Có mạng sau khi script tự khôi phục: True
+
+=== TỔNG KẾT ===
+  ĐẠT   Máy này đang dùng mã đã sửa
+  ĐẠT   Có mạng trước khi bật agent
+  ĐẠT   Agent đã trỏ DNS Windows về 127.0.0.1
+  ĐẠT   vnexpress.net mở được
+  ĐẠT   wikipedia.org mở được
+  HỎNG  youtube.com bị chặn
+  ĐẠT   Mạng không chết khi agent đang chạy
+  ĐẠT   Trình duyệt chạy đúng (người thử xác nhận)
+  ĐẠT   Agent đã tắt hẳn
+  HỎNG  DNS Windows đã trở về như cũ
+  HỎNG  Có mạng sau khi đóng agent
+A3: KHÔNG ĐẠT (3 mục hỏng)
+**********************
+Windows PowerShell transcript end
+End time: 20261227100819
+**********************
