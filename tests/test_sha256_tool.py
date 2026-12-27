@@ -1,18 +1,20 @@
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agent import hash_tool
 from app.main import app
 
-NODE_BIN = "/usr/bin/node"
+NODE_BIN = shutil.which("node")
 CHILD_HTML = Path(__file__).resolve().parent.parent / "app" / "templates" / "child.html"
 
 
@@ -147,6 +149,7 @@ def test_apps_tab_html_has_exe_picker_and_js():
     assert "pollLive" in html
 
 
+@pytest.mark.skipif(not NODE_BIN, reason="cần Node.js")
 def test_js_sha256_fallback_matches_hashlib_via_node():
     html = CHILD_HTML.read_text(encoding="utf-8")
     # Extract the K constant, rotr, and sha256Fallback from child.html

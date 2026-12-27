@@ -43,6 +43,7 @@ def make(hosts, out: Path):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")   # Windows mặc định cp1252, in tiếng Việt sẽ lỗi khi bị chuyển hướng
     if len(sys.argv) < 2: sys.exit(__doc__)
     make(sys.argv[1:], Path("certs"))
     print("Đã tạo certs/ca.pem, certs/server.pem, certs/server_key.pem")

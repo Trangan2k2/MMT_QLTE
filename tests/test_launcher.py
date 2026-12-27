@@ -39,6 +39,9 @@ def _setup_child_and_code(client: TestClient, email: str, child_name: str = "Bé
 def test_resolve_data_dir_priority(monkeypatch, tmp_path):
     monkeypatch.delenv("OGK_AGENT_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
+    # Máy Windows đã cài agent có sẵn ProgramData: thay bằng nơi không ghi được để kết quả không phụ thuộc máy
+    (tmp_path / "khong_ghi_duoc").write_text("")
+    monkeypatch.setattr("agent.start.DEFAULT_DATA_DIR", tmp_path / "khong_ghi_duoc" / "ogk")
     assert resolve_data_dir() == tmp_path / "agent_data"
 
     env_dir = tmp_path / "from_env"
