@@ -262,7 +262,7 @@
 <script>
 (() => {
   let seenReq = {{ reqs[0].id if reqs else 0 }};
-  let seenAnom = {{ (anomalies[0].event_id | tojson) if anomalies else '""' }};
+  let seenAnom = {{ (anomalies[0].event_id if anomalies else "") | tojson }};
   let seenDevs = {{ devs|length }};
   const activeCode = {{ code | tojson }};
   const currentTab = {{ tab | tojson }};

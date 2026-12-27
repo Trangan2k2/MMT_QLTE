@@ -1,11 +1,17 @@
 """Kiểm thử trình khởi chạy tự động 1 lệnh (agent/start.py) & thông báo ghép đôi live."""
+import datetime as dt
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models import Ev, SessionLocal
 from agent.local_store import LocalStore
 from agent.net_client import AgentNetClient
 from agent.service import AgentRunner
@@ -112,6 +118,31 @@ def test_live_endpoint_reports_new_device_count():
     live1 = c.get(f"/children/{cid}/live").json()
     assert live1["device_count"] == 1 and live1["latest_device"] == "PC-Cua-Hoa"
     assert "seenDevs" in c.get(f"/children/{cid}?tab=profile").text
+
+
+@pytest.mark.parametrize("has_anomaly", [False, True])
+def test_child_page_script_is_valid_js(has_anomaly, tmp_path):
+    """Bé chưa có cảnh báo nào: seenAnom từng in ra &#34;&#34; làm hỏng cả script, mất mọi thông báo live."""
+    c = TestClient(app)
+    cid, code = _setup_child_and_code(c, f"launcher-js-{has_anomaly}@b.vn", "Bé Mai")
+    event_id = f"ev-js-{cid}" if has_anomaly else ""
+    if has_anomaly:
+        with SessionLocal() as db:
+            ts = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat()
+            db.add(Ev(event_id=event_id, ts=ts, device_id=1, child_id=cid, type="clock_anomaly", subject="t", duration_sec=0))
+            db.commit()
+
+    html = c.get(f"/children/{cid}?tab=profile&code={code}").text
+    script = next(s for s in re.findall(r"<script>(.*?)</script>", html, re.S) if "pollLive" in s)
+    values = {n: json.loads(re.search(rf"(?:let|const) {n} = (.*);", script).group(1))
+              for n in ("seenReq", "seenAnom", "seenDevs", "activeCode", "currentTab")}
+    assert values == {"seenReq": 0, "seenAnom": event_id, "seenDevs": 0, "activeCode": code, "currentTab": "profile"}
+
+    if node := shutil.which("node"):   # có Node thì kiểm tra cú pháp cả đoạn script
+        js = tmp_path / "page.js"
+        js.write_text(script, encoding="utf-8")
+        r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
 
 
 def test_enroll_code_cleared_and_live_code_used_after_pairing():
