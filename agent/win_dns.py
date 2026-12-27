@@ -28,12 +28,15 @@ class WindowsDNSManager:
         runner: Callable[..., Any] | None = None,
         platform: str | None = None,
         register_atexit: bool = True,
+        spawner: Callable[..., Any] | None = None,
     ):
         self.dns_address = dns_address
         self.script_path = Path(script_path) if script_path is not None else DEFAULT_DNS_SCRIPT
         self.backup_path = str(backup_path) if backup_path is not None else None
         self.hosts_path = Path(hosts_path) if hosts_path is not None else DEFAULT_HOSTS_PATH
         self._runner = runner or subprocess.run
+        self._spawner = spawner or (subprocess.Popen if runner is None else None)   # runner giả: không mở tiến trình canh thật
+        self._watchdog: Any = None
         self._platform = sys.platform if platform is None else platform
         self._active = False
         self._restored = False
@@ -65,6 +68,8 @@ class WindowsDNSManager:
         ]
         if self.backup_path:
             cmd.extend(["-BackupPath", self.backup_path])
+        if action in ("enable", "watch"):
+            cmd.extend(["-OwnerPid", str(os.getpid())])
         if action == "enable" and enable_ipv6:
             cmd.append("-EnableIpv6")
         return cmd
@@ -93,10 +98,31 @@ class WindowsDNSManager:
         """Trỏ DNS các adapter đang Up sang dns_address (no-op ngoài Windows)."""
         if not self._is_windows():
             return False
+        self._ensure_watchdog()
         self._run_action("enable", enable_ipv6=enable_ipv6)
         self._active = True
         self._restored = False
         return True
+
+    @staticmethod
+    def _background_flags() -> int:
+        """Console ẩn riêng để không chết theo cửa sổ của agent. Không kèm DETACHED_PROCESS: cờ đó làm CREATE_NO_WINDOW
+        mất tác dụng, khiến powershell.exe chạy hoàn toàn không có console."""
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+
+    def _ensure_watchdog(self) -> None:
+        """Mở tiến trình canh: agent chết kiểu gì (bấm X, End task, lỗi) thì nó cũng trả DNS về."""
+        if self._spawner is None or (self._watchdog is not None and self._watchdog.poll() is None):
+            return
+        try:
+            self._watchdog = self._spawner(
+                self._build_command("watch"), creationflags=self._background_flags(), close_fds=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            print(f"[DNS] Không mở được tiến trình canh DNS: {e}")
 
     def restore_detached(self) -> bool:
         """Khởi chạy restore DNS ở tiến trình tách biệt để không bị Windows kill dở khi đóng cửa sổ console (X)."""
@@ -111,10 +137,10 @@ class WindowsDNSManager:
             return False
         cmd = self._build_command("restore")
         try:
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-            ) | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            self._pending_restore = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+            self._pending_restore = subprocess.Popen(
+                cmd, creationflags=self._background_flags(), close_fds=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
         except Exception:
             return self.restore(force=True)
         try:

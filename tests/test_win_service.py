@@ -327,7 +327,8 @@ def test_windows_dns_ps1_structure_and_balance():
     _assert_powershell_balanced(content, WINDOWS_DNS_PS1.name)
 
     for token in [
-        "ValidateSet('enable', 'restore', 'status')",
+        "ValidateSet('enable', 'restore', 'status', 'watch')",
+        "Watch-OgkOwner",
         '"127.0.0.1"',
         "dns_backup.json",
         "Security.Principal.WindowsPrincipal",

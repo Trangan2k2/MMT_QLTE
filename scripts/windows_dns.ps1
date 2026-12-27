@@ -1,15 +1,19 @@
 ﻿# Quản lý cấu hình DNS hệ thống Windows cho OpenGuard Kids (OGK-Agent)
-# Yêu cầu quyền Administrator khi chạy với -Action enable hoặc -Action restore.
+# Yêu cầu quyền Administrator khi chạy với -Action enable, restore hoặc watch.
+# watch: chờ tiến trình agent (-OwnerPid) kết thúc vì bất kỳ lý do gì rồi trả DNS về như cũ nếu agent chưa kịp tự trả.
 param(
-    [ValidateSet('enable', 'restore', 'status')]
+    [ValidateSet('enable', 'restore', 'status', 'watch')]
     [string]$Action = 'status',
     [string]$DnsAddress = "127.0.0.1",
     [string]$BackupPath = "$env:ProgramData\OpenGuardKids\dns_backup.json",
+    [int]$OwnerPid = 0,
     [switch]$EnableIpv6
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$OwnerPath = "$BackupPath.owner"   # PID của agent đang giữ DNS; không có tệp này nghĩa là DNS đã được trả về
+$LockPath = "$BackupPath.lock"
 
 function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -20,6 +24,36 @@ function Test-IsAdministrator {
 function Assert-Administrator {
     if (-not (Test-IsAdministrator)) {
         throw "Thao tác '$Action' yêu cầu quyền Administrator."
+    }
+}
+
+# enable/restore/watch có thể chạy cùng lúc (đóng agent rồi mở lại ngay): khóa tệp để chỉ một script sửa DNS mỗi lúc.
+# Windows tự nhả khóa khi tiến trình giữ nó chết. Quá 30 giây thì vẫn chạy tiếp, vì máy mất mạng còn tệ hơn.
+function Invoke-WithDnsLock {
+    param([Parameter(Mandatory = $true)][scriptblock]$Body)
+    $dir = Split-Path -Parent $LockPath
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $lock = $null
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($null -eq $lock) {
+        try {
+            $lock = [System.IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch {
+            if ((Get-Date) -ge $deadline) {
+                Write-Warning "[OGK-DNS] Không lấy được khóa ${LockPath}: $_"
+                break
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    try {
+        & $Body
+    } finally {
+        if ($null -ne $lock) {
+            $lock.Dispose()
+        }
     }
 }
 
@@ -254,6 +288,11 @@ function Enable-OgkDns {
         Write-Host "[OGK-DNS] Đã tồn tại backup active tại $BackupPath (giữ nguyên DNS gốc)."
     }
 
+    # Ghi chủ sở hữu trước khi đổi DNS: agent bị tắt giữa chừng thì tiến trình canh vẫn biết phải trả lại
+    if ($OwnerPid -gt 0) {
+        Set-Content -LiteralPath $OwnerPath -Value $OwnerPid -Encoding ASCII
+    }
+
     $configuredCount = 0
     foreach ($adapter in $adapters) {
         $v4Ok = $false
@@ -357,6 +396,28 @@ function Restore-OgkDns {
     Set-BrowserDohPolicy -DisableDoh $false
     Set-DohFirewallRules -EnableBlock $false
     Clear-LocalDnsCache
+    Remove-Item -LiteralPath $OwnerPath -Force -ErrorAction SilentlyContinue
+}
+
+function Watch-OgkOwner {
+    Assert-Administrator
+    if ($OwnerPid -le 0) {
+        throw "Thao tác 'watch' cần -OwnerPid."
+    }
+    $proc = Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue
+    if ($null -ne $proc) {
+        $proc.WaitForExit()
+    }
+    Invoke-WithDnsLock {
+        $owner = ""
+        if (Test-Path -LiteralPath $OwnerPath) {
+            $owner = ([string](Get-Content -LiteralPath $OwnerPath -Raw)).Trim()
+        }
+        # Khác PID: agent đã tự trả DNS, hoặc một agent mới đang dùng -> không đụng vào
+        if ($owner -eq [string]$OwnerPid) {
+            Restore-OgkDns
+        }
+    }
 }
 
 function Show-OgkDnsStatus {
@@ -378,7 +439,8 @@ function Show-OgkDnsStatus {
 }
 
 switch ($Action) {
-    'enable'  { Enable-OgkDns }
-    'restore' { Restore-OgkDns }
+    'enable'  { Invoke-WithDnsLock { Enable-OgkDns } }
+    'restore' { Invoke-WithDnsLock { Restore-OgkDns } }
+    'watch'   { Watch-OgkOwner }
     'status'  { Show-OgkDnsStatus }
 }

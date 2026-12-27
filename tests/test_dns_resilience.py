@@ -137,3 +137,37 @@ def test_slow_detached_restore_is_checked_later(manager, final_rc, sync_runs):
     assert m.restore() is True
     assert len(calls) == sync_runs
     assert m._restored and not m._active
+
+
+def test_watchdog_starts_before_enable_and_only_once(tmp_path):
+    import os
+    order, alive = [], {"v": None}
+
+    def spawn(cmd, **kw):
+        order.append(cmd)
+        assert not kw["creationflags"] & 0x00000008   # DETACHED_PROCESS
+        assert kw["creationflags"] & 0x08000000       # CREATE_NO_WINDOW
+        return SimpleNamespace(poll=lambda: alive["v"])
+
+    def runner(cmd, **_kw):
+        order.append(cmd)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    m = WindowsDNSManager(hosts_path=tmp_path / "hosts", runner=runner, spawner=spawn, platform="win32", register_atexit=False)
+    m.enable()
+    m.enable()   # đổi mạng: tiến trình canh còn sống thì không mở thêm
+    alive["v"] = 0
+    m.enable()   # tiến trình canh đã chết: mở lại
+    assert [c[c.index("-Action") + 1] for c in order] == ["watch", "enable", "enable", "watch", "enable"]
+    assert all(c[c.index("-OwnerPid") + 1] == str(os.getpid()) for c in order)
+
+
+def test_watchdog_failure_does_not_block_enable(tmp_path):
+    def spawn(*_a, **_k):
+        raise OSError("không mở được")
+
+    m = WindowsDNSManager(
+        hosts_path=tmp_path / "hosts", runner=lambda *a, **k: SimpleNamespace(returncode=0, stderr=""),
+        spawner=spawn, platform="win32", register_atexit=False,
+    )
+    assert m.enable() is True
