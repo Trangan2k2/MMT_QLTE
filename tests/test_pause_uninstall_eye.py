@@ -2,6 +2,8 @@
 import datetime as dt
 import json
 import re
+import subprocess
+import sys
 import threading
 import time
 
@@ -272,3 +274,93 @@ def test_eye_rest_is_policy_controlled_and_never_sent_to_server(fam):
     fam.r.record_alert("eye_rest")
     assert "6 mét" in format_alert_message(fam.r.get_recent_alerts()[-1])
     assert "eye_rest" not in [e["type"] for e in fam.r.store.peek_events()]
+
+
+def test_eye_rest_survives_short_signal_loss():
+    mono, idle = [0.0], [0.0]
+    tr = ScreenTimeTracker(monotonic_fn=lambda: mono[0], wall_fn=lambda: mono[0], idle_fn=lambda: idle[0])
+
+    def run(seconds):
+        due = 0
+        for _ in range(seconds // 2):
+            mono[0] += 2
+            tr.tick(False, 0)
+            due += tr.eye_rest_due(True)
+        return due
+
+    assert run(1000) == 0
+    idle[0] = None           # mất tín hiệu 20 giây: không tính giờ, không đếm lại
+    assert run(20) == 0 and tr.used_today_sec == 1000
+    idle[0] = 0.0
+    assert run(200) == 1
+    run(1000)
+    idle[0] = None           # mất tín hiệu quá ngưỡng nghỉ thì đếm lại
+    run(300)
+    idle[0] = 0.0
+    assert run(1000) == 0
+
+
+def _silent_tray_runner(tmp_path, monkeypatch):
+    """Giao diện là tiến trình thật nhưng không gửi tín hiệu nào; đồng hồ do test điều khiển."""
+    clock, trays = [1000.0], []
+    monkeypatch.setattr(agent_service.time, "monotonic", lambda: clock[0])
+
+    def launch(_dir):
+        trays.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+        return trays[-1].pid
+
+    r = AgentRunner(data_dir=tmp_path, dns_port=0, ipc_port=0, require_tray=True, launch_tray_fn=launch)
+    r.net.flush_events = lambda: 0
+    return r, clock, trays
+
+
+def test_silent_tray_is_replaced_not_duplicated(tmp_path, monkeypatch):
+    r, clock, trays = _silent_tray_runner(tmp_path, monkeypatch)
+    try:
+        r._check_tray()
+        r._tray_mono, r._tray_idle_sec = clock[0], 3.0
+        for _ in range(12):                      # im lặng 24 giây: vẫn một giao diện, vẫn tính giờ
+            clock[0] += 2
+            r._check_tray()
+        assert len(trays) == 1 and r._idle_seconds() == 27.0
+        for _ in range(10):                      # treo hẳn: đóng bản cũ rồi mới mở bản mới
+            clock[0] += 2
+            r._check_tray()
+        assert len(trays) == 2 and trays[0].wait(timeout=10) != 0 and trays[1].poll() is None
+        assert r._idle_seconds() is None
+        r._tray_mono = clock[0]
+        r._check_tray()
+        assert r._tray_missing_since is None
+    finally:
+        r.stop()
+        for t in trays:
+            t.kill(); t.wait()
+
+
+def test_killed_tray_is_reopened_quickly(tmp_path, monkeypatch):
+    r, clock, trays = _silent_tray_runner(tmp_path, monkeypatch)
+    try:
+        r._check_tray()
+        r._tray_mono = clock[0]
+        trays[0].kill(); trays[0].wait()
+        clock[0] += 16
+        r._check_tray()
+        assert len(trays) == 2
+    finally:
+        r.stop()
+        for t in trays:
+            t.kill(); t.wait()
+
+
+def test_tray_that_never_reports_still_stops_agent(tmp_path, monkeypatch):
+    r, clock, trays = _silent_tray_runner(tmp_path, monkeypatch)
+    try:
+        for _ in range(80):
+            r._check_tray(); clock[0] += 2
+            if r.stop_event.is_set(): break
+        assert r.stop_event.is_set() and clock[0] - 1000.0 <= 140
+        assert [e["subject"] for e in r.store.peek_events()] == ["no_tray_icon"]
+    finally:
+        r.stop()
+        for t in trays:
+            t.kill(); t.wait()

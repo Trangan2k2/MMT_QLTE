@@ -30,6 +30,7 @@ from .win_session import launch_tray_in_active_session
 
 TRAY_ALIVE_SEC = 10.0        # quá thời gian này không có nhịp từ giao diện của trẻ thì coi như mất
 TRAY_RELAUNCH_SEC = 15.0     # chu kỳ service thử mở lại giao diện
+TRAY_HUNG_SEC = 30.0         # giao diện còn sống nhưng im lặng: chờ chừng này rồi mới đóng và mở lại
 PAUSE_MAX_MIN = 120          # tạm nghỉ của phụ huynh kéo dài tối đa 2 giờ
 TRAY_GIVE_UP_SEC = 120.0     # không hiện lại được biểu tượng thì agent tự dừng (F5: không có chế độ ẩn)
 DEFAULT_POLICY = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
@@ -293,9 +294,44 @@ class AgentRunner:
     def _tray_alive(self) -> bool:
         return self._tray_mono is not None and time.monotonic() - self._tray_mono <= TRAY_ALIVE_SEC
 
-    def _idle_seconds(self) -> float:
+    def _live_trays(self) -> list[psutil.Process]:
+        """Các giao diện do service mở mà tiến trình vẫn còn, kể cả khi đang không trả lời."""
+        live = []
+        for pid, ctime in self._tray_procs:
+            try:
+                proc = psutil.Process(int(pid))
+                if abs(proc.create_time() - ctime) < 1.0 and proc.status() != psutil.STATUS_ZOMBIE:
+                    live.append(proc)
+            except psutil.Error:
+                pass
+        return live
+
+    def _close_hung_trays(self):
+        for tray in self._live_trays():
+            if tray.pid == os.getpid():
+                continue
+            try:
+                procs = [*tray.children(recursive=True), tray]   # python.exe của .venv chạy qua một tiến trình con
+            except psutil.Error:
+                continue
+            for proc in procs:
+                try:
+                    proc.kill()
+                except psutil.Error:
+                    pass
+
+    def _idle_seconds(self) -> float | None:
+        """Số giây em không thao tác; None là tạm thời không biết (vừa mất tín hiệu từ giao diện)."""
         if self.require_tray:   # service ở phiên 0 không tự đo được; chưa có giao diện nào báo về thì không tính giờ
-            return self._tray_idle_sec if self._tray_alive() else float("inf")
+            last = self._tray_mono
+            if last is None:
+                return float("inf")
+            silent = time.monotonic() - last
+            if silent <= TRAY_ALIVE_SEC:
+                return self._tray_idle_sec
+            if silent <= TRAY_ALIVE_SEC + TRAY_HUNG_SEC and self._live_trays():
+                return self._tray_idle_sec + silent   # giao diện bị đứng một lúc: vẫn tính giờ theo lần báo cuối
+            return None
         return float("inf") if windows_session_locked() else windows_idle_seconds()
 
     def _check_tray(self):
@@ -306,8 +342,17 @@ class AgentRunner:
         if self._tray_alive():
             self._tray_missing_since = None
             return
+        if self._tray_missing_since is None:
+            self._tray_missing_since = now_m
         if self._tray_last_launch is not None and now_m - self._tray_last_launch < TRAY_RELAUNCH_SEC:
             return
+        if self._live_trays():   # chưa bị tắt, chỉ im lặng: mở thêm ngay sẽ thành hai giao diện
+            if now_m - self._tray_missing_since >= TRAY_GIVE_UP_SEC:
+                self.stop_for_missing_icon()
+                return
+            if now_m - max(self._tray_missing_since, self._tray_last_launch or 0.0) < TRAY_HUNG_SEC:
+                return
+            self._close_hung_trays()
         self._tray_last_launch = now_m
         launched = self._launch_tray(self.data_dir)
         if isinstance(launched, int):
@@ -315,9 +360,7 @@ class AgentRunner:
         if launched == "no_session":
             self._tray_missing_since = None   # chưa ai đăng nhập thì chưa có gì để hiển thị
             return
-        if self._tray_missing_since is None:
-            self._tray_missing_since = now_m
-        elif now_m - self._tray_missing_since >= TRAY_GIVE_UP_SEC:
+        if now_m - self._tray_missing_since >= TRAY_GIVE_UP_SEC:
             self.stop_for_missing_icon()
 
     def _remember_tray(self, pid: int):

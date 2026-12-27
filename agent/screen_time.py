@@ -50,7 +50,7 @@ class ScreenTimeTracker:
         clock_drift_threshold_sec: int = 120,
         monotonic_fn: Callable[[], float] = time.monotonic,
         wall_fn: Callable[[], float] = time.time,
-        idle_fn: Callable[[], float] = windows_idle_seconds,
+        idle_fn: Callable[[], float | None] = windows_idle_seconds,
         initial_used_sec: float = 0.0,
         eye_rest_sec: int = 20 * 60,
     ):
@@ -72,6 +72,7 @@ class ScreenTimeTracker:
         self._grace_started_mono: float | None = None
         self.eye_rest_sec = eye_rest_sec   # quy tắc 20-20-20
         self._eye_sec = 0.0
+        self._idle_unknown_sec = 0.0
 
     def now_local(self) -> dt.datetime:
         """Giờ địa phương theo đồng hồ tin cậy, không bị ảnh hưởng khi trẻ chỉnh đồng hồ hoặc múi giờ Windows."""
@@ -121,7 +122,14 @@ class ScreenTimeTracker:
             events.append(("day_rollover", trusted_day.isoformat()))
 
         # Khoảng trống dài hơn ngưỡng nghỉ nghĩa là máy vừa ngủ/ngủ đông, không phải thời gian sử dụng
-        if not locked and dt_m <= self.idle_threshold_sec and self._idle() < self.idle_threshold_sec:
+        idle = self._idle()
+        self._idle_unknown_sec = self._idle_unknown_sec + dt_m if idle is None else 0.0
+        if locked or dt_m > self.idle_threshold_sec:
+            self._eye_sec = 0.0
+        elif idle is None:   # mất tín hiệu ngắn: không tính giờ nhưng cũng chưa coi là em đã nghỉ mắt
+            if self._idle_unknown_sec >= self.idle_threshold_sec:
+                self._eye_sec = 0.0
+        elif idle < self.idle_threshold_sec:
             self.used_today_sec += dt_m
             self._eye_sec += dt_m
         else:
