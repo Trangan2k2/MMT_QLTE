@@ -205,8 +205,15 @@ def make_device(db, request, code, name, fp, short_lived=True):
     audit(db, ip(request), f"device:{d.id}", "device_enrolled", f"child:{ec.child_id}"); db.commit()
     return d, tok, rtok
 
+ReqKind = Literal["more_time", "unlock", "open_app", "unblock_domain"]
+def req_label(r) -> str:
+    if r.kind == "more_time": return f"Xin thêm {r.minutes} phút"
+    if r.kind == "unlock": return "Xin mở khóa máy" + (" ngoài khung giờ (đến hết khung 30 phút hiện tại)" if r.subject == "schedule" else "")
+    return ("Xin mở trang " if r.kind == "unblock_domain" else "Xin mở ") + r.subject
+
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 templates.env.filters["hm"] = lambda m: f"{m // 60}g {m % 60:02d}p" if m >= 60 else f"{m}p"
+templates.env.filters["req_label"] = req_label
 def can_register(): return os.getenv("OGK_REGISTER", "open") != "closed"
 def page(request, name, status=200, **ctx):
     ctx["csrf"] = getattr(request.state, "csrf", "")
@@ -384,7 +391,7 @@ def child_live(cid: int, code: str = "", p=Depends(parent_of), db=Depends(get_db
     devs = db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)).all()  # noqa: E712
     pending_reqs = db.scalars(select(Req).where(Req.child_id == cid, Req.status == "pending").order_by(Req.id.desc())).all()
     latest_req = (
-        {"id": pending_reqs[0].id, "kind": pending_reqs[0].kind, "subject": pending_reqs[0].subject,
+        {"id": pending_reqs[0].id, "label": req_label(pending_reqs[0]), "kind": pending_reqs[0].kind, "subject": pending_reqs[0].subject,
          "minutes": pending_reqs[0].minutes, "reason": pending_reqs[0].reason}
         if pending_reqs else None
     )
@@ -616,6 +623,9 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
         if decision == "approve" and r.kind == "more_time":
             new_cmd = Command(device_id=r.device_id, type="add_time", minutes=r.minutes or 15, created_at=now())
             db.add(new_cmd); db.flush()
+        if decision == "approve" and r.kind == "unlock":   # cộng giờ không mở được máy do phụ huynh khóa hoặc ngoài khung giờ
+            new_cmd = Command(device_id=r.device_id, type="unlock", minutes=0, created_at=now())
+            db.add(new_cmd); db.flush()
         if decision == "approve" and r.kind == "open_app":
             body = json.loads(latest(db, c.id).body)
             for a in body["apps"]:
@@ -663,7 +673,7 @@ class EventIn(BaseModel):
 class EventsIn(BaseModel):
     events: list[EventIn] = Field(max_length=200)
 class ReqIn(BaseModel):
-    kind: Literal["more_time", "open_app", "unblock_domain"]
+    kind: ReqKind
     subject: str = Field("", max_length=100, pattern=r"^[A-Za-z0-9._-]*$")
     reason: str = Field("", max_length=200); minutes: int = Field(0, ge=0, le=120)
 
@@ -855,7 +865,7 @@ def kid_home(request: Request, m: str = "", d=Depends(kid_of), db=Depends(get_db
                 log=log, rev=kid_rev(db, d), m=m, tz=TZ)
 
 @app.post("/kid/request")
-def kid_request(kind: Literal["more_time", "open_app", "unblock_domain"] = Form(...), subject: str = Form(""), minutes: int = Form(0),
+def kid_request(kind: ReqKind = Form(...), subject: str = Form(""), minutes: int = Form(0),
                 reason: str = Form(""), d=Depends(kid_of), ok=Depends(kid_csrf), db=Depends(get_db)):
     rate(f"req:{d.id}", 10, 3600)
     if subject and not EXE.match(subject): raise HTTPException(422)

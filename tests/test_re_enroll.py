@@ -87,3 +87,34 @@ def test_still_locked_when_new_policy_is_outside_schedule(locked):
     runner.apps.slot_allowed = lambda *_a: False
     assert post(_new_code(c, cid)).status_code == 200
     assert runner.locked is True and runner._locked_by_schedule is True
+
+
+@pytest.mark.parametrize("reason", ["parent", "schedule"])
+def test_approved_unlock_request_opens_machine(locked, reason):
+    c, cid, runner, _post, _revoke = locked
+    runner._applied_cmd_ids.clear()   # mã lệnh 1 trong fixture là giả
+    runner.tracker.used_today_sec = 0.0
+    if reason == "schedule":
+        runner.locked = False
+        runner.apps.slot_allowed = lambda *_a: False
+        assert runner.enforce_schedule_lock() is True
+    res, err = runner.net.send_request_with_error("unlock", "Nộp bài", subject=reason)
+    assert res, err
+    label = c.get(f"/children/{cid}/live").json()["latest_request"]["label"]
+    page = c.get(f"/children/{cid}?tab=requests").text
+    assert label.startswith("Xin mở khóa máy") and label in page and ("30 phút" in label) == (reason == "schedule")
+
+    c.post(f"/requests/{res['request_id']}/answer", data={"csrf": _csrf(page), "decision": "approve"})
+    cmds = runner.net.heartbeat(1, 0, "LOCKED", [])["commands"]
+    assert [x["type"] for x in cmds] == ["unlock"]
+    runner._apply_command(cmds[0])
+    assert runner.locked is False and runner.extra_min == 0
+    assert runner.enforce_schedule_lock() is False   # không bị khóa lại ngay ở vòng lặp kế tiếp
+
+
+def test_denied_unlock_request_keeps_lock(locked):
+    c, cid, runner, _post, _revoke = locked
+    res, _err = runner.net.send_request_with_error("unlock", "Chơi", subject="parent")
+    page = c.get(f"/children/{cid}?tab=requests").text
+    c.post(f"/requests/{res['request_id']}/answer", data={"csrf": _csrf(page), "decision": "deny"})
+    assert runner.net.heartbeat(1, 0, "LOCKED", [])["commands"] == [] and runner.locked is True

@@ -145,3 +145,21 @@ def test_pairing_error_keeps_code(app, monkeypatch):
     app._lock_code_var.set("ABCD2345")
     app._submit_lock_pair()
     assert "không hợp lệ" in app._lock_msg_var.get() and app._lock_code_var.get() == "ABCD2345"
+
+
+@pytest.mark.parametrize("reason", ["parent", "schedule"])
+def test_parent_or_schedule_lock_asks_unlock_not_time(app, reason):
+    _lock(app)
+    app.ask_more_time()
+    app._show_lock_screen(reason, 16, 15)   # lý do khóa đổi khi ô nhập đang mở
+    app.root.update()
+    assert "Xin mở khóa" in app._lock_ask_btn.cget("text")
+    assert not app._lock_minutes_entry.winfo_ismapped() and app._lock_reason_entry.winfo_ismapped()
+    app._lock_minutes_var.set("")
+    app._lock_reason_var.set("Nộp bài")
+    app._lock_send_btn.invoke()
+    assert app.sent == [("/request", {"kind": "unlock", "subject": reason, "reason": "Nộp bài"})]
+    _lock(app)   # sau đó hết giờ: quay lại xin thêm giờ
+    app.ask_more_time()
+    app.root.update()
+    assert "Xin thêm giờ" in app._lock_ask_btn.cget("text") and app._lock_minutes_entry.winfo_ismapped()

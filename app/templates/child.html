@@ -215,8 +215,8 @@
 
 {% elif tab == "requests" %}
 <h1>Yêu cầu từ con</h1>
-<p class="mute">Con có thể xin thêm giờ hoặc xin mở một app, kèm lý do. Bạn duyệt hoặc từ chối. Đây là điểm «đối thoại» thay vì cấm đoán.</p>
-<div class="card">{% for r in reqs %}<div class="row"><div class="grow"><b>{{ "Xin thêm " ~ r.minutes ~ " phút" if r.kind == "more_time" else ("Xin mở trang " ~ r.subject if r.kind == "unblock_domain" else "Xin mở " ~ r.subject) }}</b>
+<p class="mute">Con có thể xin thêm giờ, xin mở khóa máy hoặc xin mở một app, kèm lý do. Bạn duyệt hoặc từ chối. Đây là điểm «đối thoại» thay vì cấm đoán.</p>
+<div class="card">{% for r in reqs %}<div class="row"><div class="grow"><b>{{ r|req_label }}</b>
  {% if r.reason %}<p class="mute">“{{ r.reason }}”</p>{% endif %}<p class="mute small">{{ c.name }} · {{ (r.created_at + tz).strftime("%d/%m %H:%M") }}</p></div>
  {% if r.status == "pending" %}<form method="post" action="/requests/{{ r.id }}/answer" style="display:flex;gap:.5rem"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" name="decision" value="approve">Duyệt</button><button class="btn ghost" name="decision" value="deny">Từ chối</button></form>
  {% else %}<span class="tag {{ 'on' if r.status == 'approved' else 'off' }}">{{ "Đã duyệt" if r.status == "approved" else "Đã từ chối" }}</span>{% endif %}</div>
@@ -311,9 +311,7 @@
       } else if (d.latest_request && d.latest_request.id > seenReq) {
         seenReq = d.latest_request.id;
         const lr = d.latest_request;
-        const desc = lr.kind === "more_time" ? `xin thêm ${lr.minutes} phút`
-          : lr.kind === "unblock_domain" ? `xin mở trang ${escHtml(lr.subject)}` : `xin mở ứng dụng ${escHtml(lr.subject)}`;
-        showBanner(`<b>Yêu cầu mới từ {{ c.name }}:</b> ${desc}. <a href="/children/{{ c.id }}?tab=requests">Xem &amp; duyệt ngay</a>`);
+        showBanner(`<b>Yêu cầu mới từ {{ c.name }}:</b> ${escHtml(lr.label)}. <a href="/children/{{ c.id }}?tab=requests">Xem &amp; duyệt ngay</a>`);
         if (currentTab === "requests") {
           setTimeout(() => location.reload(), 600);
         }

@@ -64,7 +64,7 @@ flowchart LR
 | `agent/app_controller.py` | Quét tiến trình qua `psutil`, nhận diện ứng dụng ưu tiên theo mã băm **SHA-256** (có cache theo `(path, mtime_ns, size)`), kiểm tra ma trận lịch `7×48` & hạn mức ngày/nhóm, tắt tiến trình vi phạm và đếm thời lượng `app_stop` (gộp đa tiến trình theo tên `.exe`). |
 | `agent/screen_time.py` | Đếm thời gian hoạt động bằng đồng hồ đơn điệu `time.monotonic()`, tạm dừng khi máy nghỉ > 300s (`GetLastInputInfo`), phát cảnh báo mốc `10p/5p/1p` + 60s ân hạn, phát hiện chỉnh giờ hệ thống (`clock_anomaly`) và tự reset khi qua ngày mới hợp lệ. |
 | `agent/service.py` | Hợp nhất toàn bộ các thành phần trong `AgentRunner` (chạy dưới dạng `--console`, hoặc qua Windows Service `OGKService` ở `win_service.py`), quản lý luồng WebSocket, vòng lặp kiểm soát 2 giây, heartbeat 60 giây và máy chủ IPC cục bộ. |
-| `agent/tray_ui.py` | Cửa sổ minh bạch `tkinter` dành cho trẻ: tự động đọc `ipc_token` từ `agent.db`, hiển thị thời lượng đã dùng / trạng thái khóa và cho phép gửi 3 loại yêu cầu (`more_time`, `open_app`, `unblock_domain`). |
+| `agent/tray_ui.py` | Cửa sổ minh bạch `tkinter` dành cho trẻ: tự động đọc `ipc_token` từ `agent.db`, hiển thị thời lượng đã dùng / trạng thái khóa và cho phép gửi 4 loại yêu cầu (`more_time`, `unlock`, `open_app`, `unblock_domain`). |
 
 ---
 

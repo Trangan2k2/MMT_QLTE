@@ -328,7 +328,7 @@ Kết quả mong đợi: **140/140 PASSED** (cần `node` để chạy test SHA-
 | `POST /api/device/heartbeat` | Định kỳ mỗi 60 giây: đồng bộ phiên bản luật, kiểm tra lệch giờ hệ thống, nhận lệnh dự phòng & gửi `acks` |
 | `GET /api/device/policy` | Tải chính sách JSON chuẩn hóa kèm chữ ký số **Ed25519** |
 | `POST /api/device/events` | Gửi lô tối đa 200 sự kiện (idempotent theo `event_id`; từ chối URL đầy đủ theo NT2) |
-| `POST /api/device/requests` | Bé gửi yêu cầu `more_time`, `open_app`, hoặc `unblock_domain` |
+| `POST /api/device/requests` | Bé gửi yêu cầu `more_time`, `unlock`, `open_app`, hoặc `unblock_domain` |
 | `GET /api/device/me/report`, `/me/audit` | Bé xem lại đúng báo cáo thời lượng và nhật ký thay đổi luật của mình (NT5) |
 | `WS /ws/device` | Đẩy tức thời (`< 1s`) lệnh `lock`, `unlock`, `add_time`, `wipe_local` và tín hiệu `sync_policy` |
 | `GET /healthz` | Healthcheck cho Docker / reverse proxy |

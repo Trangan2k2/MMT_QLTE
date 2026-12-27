@@ -147,6 +147,8 @@ def format_requests_text(items: list[dict], offline: bool = False) -> str:
         kind = it.get("kind", "")
         if kind == "more_time":
             label = f"Xin thêm {it.get('minutes', 0)} phút"
+        elif kind == "unlock":
+            label = "Xin mở khóa máy"
         elif kind == "unblock_domain":
             label = f"Xin mở trang {it.get('subject', '')}"
         else:
@@ -160,12 +162,12 @@ def format_lock_screen_copy(lock_reason: str, used_min: int, daily_limit_min: in
     if lock_reason == "parent":
         return (
             "MÁY ĐANG TẠM KHÓA",
-            "Phụ huynh đã tạm khóa máy tính từ xa.\nMàn hình sẽ tự mở lại ngay khi phụ huynh bấm «Mở khóa».",
+            "Phụ huynh đã tạm khóa máy tính từ xa.\nMàn hình sẽ tự mở khi phụ huynh bấm «Mở khóa» hoặc duyệt yêu cầu «Xin mở khóa» của em.",
         )
     if lock_reason == "schedule":
         return (
             "NGOÀI KHUNG GIỜ CHO PHÉP",
-            "Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần.\nEm có thể bấm «Xin thêm giờ» để gửi lời nhắn cho bố mẹ.",
+            "Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần.\nEm có thể bấm «Xin mở khóa». Nếu bố mẹ đồng ý, máy mở đến hết khung 30 phút hiện tại.",
         )
     return (
         "ĐÃ HẾT THỜI GIAN HÔM NAY",
@@ -234,6 +236,7 @@ class TrayApp:
         self._lock_respawned = False
         self._lock_form: tk.Frame | None = None
         self._lock_revoked = False
+        self._lock_reason = ""
         self._dialog_open = False
         self._time_warning: tk.Toplevel | None = None
         self._kbd_blocker = KeyboardLockBlocker()
@@ -634,7 +637,8 @@ class TrayApp:
         """Ô xin thêm giờ nằm ngay trên màn hình khóa: hộp thoại riêng có thể bị màn hình khóa che mất."""
         form = tk.Frame(box, bg="#0f172a")
         label = {"fg": "#cbd5e1", "bg": "#0f172a", "font": ("Segoe UI", 12)}
-        tk.Label(form, text="Số phút (5–120):", **label).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=6)
+        self._lock_minutes_label = tk.Label(form, text="Số phút (5–120):", **label)
+        self._lock_minutes_label.grid(row=0, column=0, sticky="e", padx=(0, 8), pady=6)
         self._lock_minutes_entry = tk.Entry(form, textvariable=self._lock_minutes_var, width=6, font=("Segoe UI", 12))
         self._lock_minutes_entry.grid(row=0, column=1, sticky="w")
         tk.Label(form, text="Lý do gửi bố mẹ:", **label).grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
@@ -682,6 +686,14 @@ class TrayApp:
             self._lock_form.pack_forget()
         hidden.pack_forget()
         shown.pack(before=self._lock_msg_label)
+        ask_unlock = self._asks_unlock()
+        self._lock_ask_btn.config(text=f"Xin {'mở khóa' if ask_unlock else 'thêm giờ'} / Gửi lời nhắn cho bố mẹ")
+        for w in (self._lock_minutes_label, self._lock_minutes_entry):
+            w.grid_remove() if ask_unlock else w.grid()
+
+    def _asks_unlock(self) -> bool:
+        """Thêm giờ chỉ mở được máy khóa do hết giờ; phụ huynh khóa hoặc ngoài khung giờ thì phải xin mở khóa."""
+        return self._lock_reason in ("parent", "schedule")
 
     def _submit_lock_pair(self):
         code = self._lock_code_var.get().strip().upper()
@@ -707,19 +719,24 @@ class TrayApp:
         self._lock_reason_entry.focus_force()
 
     def _submit_lock_request(self):
+        ask_unlock = self._asks_unlock()
         try:
             mins = int(self._lock_minutes_var.get().strip())
         except ValueError:
             mins = 0
         reason = self._lock_reason_var.get().strip()
-        if not 5 <= mins <= 120:
+        if not ask_unlock and not 5 <= mins <= 120:
             self._lock_msg_var.set("Số phút phải từ 5 đến 120.")
             return
         if not reason:
             self._lock_msg_var.set("Em hãy viết lý do để bố mẹ hiểu nhé.")
             return
+        payload = (
+            {"kind": "unlock", "subject": self._lock_reason, "reason": reason} if ask_unlock
+            else {"kind": "more_time", "minutes": mins, "reason": reason}
+        )
         try:
-            self._ipc_post("/request", {"kind": "more_time", "minutes": mins, "reason": reason})
+            self._ipc_post("/request", payload)
         except Exception as e:
             self._lock_msg_var.set(f"Chưa gửi được: {e}")
             return
@@ -744,11 +761,13 @@ class TrayApp:
         self._kbd_blocker.start()
         self._close_time_warning()
 
-        changed, self._lock_revoked = revoked != self._lock_revoked, revoked
+        newly_revoked = revoked and not self._lock_revoked
+        changed = (revoked, lock_reason) != (self._lock_revoked, self._lock_reason)
+        self._lock_revoked, self._lock_reason = revoked, lock_reason
         if self._lock_win is not None and self._lock_win.winfo_exists():
             if changed:
                 self._layout_lock_actions()
-                if revoked:
+                if newly_revoked:
                     self._lock_msg_var.set("")
                     self._lock_code_entry.focus_force()
             if not self._dialog_open:

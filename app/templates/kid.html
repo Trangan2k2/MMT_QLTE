@@ -40,6 +40,8 @@
 {% for n in notes %}<div class="row"><span class="grow">{{ "Phụ huynh đã khóa máy" if n.type == "lock" else "Phụ huynh đã mở khóa" if n.type == "unlock" else "Phụ huynh đã giảm " ~ n.minutes ~ " phút" if n.type == "sub_time" else "Phụ huynh cộng thêm " ~ n.minutes ~ " phút" }}</span><span class="mute small">{{ (n.created_at + tz).strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 
 <div class="card"><h2>Gửi yêu cầu cho phụ huynh</h2>
+ {% if locked %}<form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="unlock">
+  <b>Xin mở khóa máy</b><input name="reason" placeholder="Lý do" required maxlength="200" class="grow"><button class="btn">Gửi</button></form>{% endif %}
  <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="more_time">
   <b>Xin thêm giờ</b><input type="number" name="minutes" value="20" min="5" max="120" aria-label="Số phút"> phút
   <input name="reason" placeholder="Lý do của em" required maxlength="200" style="flex:1;min-width:160px"><button class="btn">Gửi</button></form>
@@ -49,7 +51,7 @@
  <form class="row" method="post" action="/kid/request"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="unblock_domain">
   <b>Trang bị chặn nhầm</b><input name="subject" placeholder="tên-miền.com" required maxlength="100">
   <input name="reason" placeholder="Lý do của em" required maxlength="200" style="flex:1;min-width:160px"><button class="btn">Gửi</button></form>
- {% for r in reqs %}<div class="row"><div class="grow"><b>{{ "Xin thêm " ~ r.minutes ~ " phút" if r.kind == "more_time" else ("Xin mở trang " ~ r.subject if r.kind == "unblock_domain" else "Xin mở " ~ r.subject) }}</b><p class="mute small">“{{ r.reason }}”</p></div>
+ {% for r in reqs %}<div class="row"><div class="grow"><b>{{ r|req_label }}</b><p class="mute small">“{{ r.reason }}”</p></div>
   <span class="tag {{ 'on' if r.status == 'approved' else 'warn' if r.status == 'pending' else 'off' }}">{{ "Đã duyệt" if r.status == "approved" else "Đang chờ" if r.status == "pending" else "Chưa được duyệt" }}</span></div>{% endfor %}</div>
 
 <div class="card"><h2>Phần mềm ghi nhận gì về em</h2>

@@ -150,7 +150,7 @@ Trong một tiến trình `AgentRunner`, có **4 nhóm luồng chạy song song*
 | `/status` | `GET` | `used_sec`, `used_min`, `daily_limit_min`, `group_used_min`, `locked`, `lock_reason`, `policy_version`, `queued`, `dns_port`, `dns_system_active`, `alerts` |
 | `/report` | `GET` | Báo cáo đối xứng của trẻ từ `/api/device/me/report` (tự fallback số liệu cục bộ khi offline) |
 | `/audit` | `GET` | Nhật ký thay đổi luật từ `/api/device/me/audit` |
-| `/request` | `POST` | Gửi yêu cầu `more_time`, `open_app`, `unblock_domain`; trả thông báo lỗi tiếng Việt chi tiết nếu bị từ chối (`401`/`422`/`429`/mất mạng) |
+| `/request` | `POST` | Gửi yêu cầu `more_time`, `unlock` (phụ huynh khóa/ngoài khung giờ), `open_app`, `unblock_domain`; trả thông báo lỗi tiếng Việt chi tiết nếu bị từ chối (`401`/`422`/`429`/mất mạng) |
 
 - **Chuẩn hóa đầu vào & Màn hình khóa toàn màn hình**:
   - `normalize_domain_input()` tự bóc hostname sạch khi trẻ dán cả URL (`https://www.tiktok.com/...` → `www.tiktok.com`); `normalize_exe_input()` tự bóc tên file cuối khi trẻ nhập cả đường dẫn (`C:\Games\game.exe` → `game.exe`).
