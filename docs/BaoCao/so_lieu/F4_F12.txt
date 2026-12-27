@@ -1,0 +1,14 @@
+17:06:00 Tuong lua Public = False : 853 ket noi duoc = True
+17:06:02 Tuong lua Public = True : 853 ket noi duoc = False, 443 = False
+17:06:02 Da tra tuong lua ve: False
+17:06:02 DNS ban dau: 127.0.0.1
+17:06:03 Lan 1: kill PID 6992
+17:06:09   chay lai sau 6.0 giay, PID 12060
+17:06:13   DNS: 127.0.0.1
+17:06:13 Lan 2: kill PID 12060
+17:06:24   chay lai sau 11.1 giay, PID 13316
+17:06:28   DNS: 127.0.0.1
+17:06:29 Lan 3: kill PID 13316
+17:07:14   sau 45 giay: Stopped
+17:07:14   DNS: 192.168.122.1
+17:07:17 Cuoi cung: service Stopped, DNS 192.168.122.1

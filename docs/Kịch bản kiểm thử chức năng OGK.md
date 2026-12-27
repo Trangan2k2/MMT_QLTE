@@ -70,7 +70,7 @@ Chuẩn bị cho C2: trên máy B, chạy `mkdir C:\OGKTest` rồi `copy C:\Wind
 | C3 | Bấm «Xin mở ngay» trong cửa sổ giải thích, nhập lý do. Dashboard duyệt yêu cầu. Mở lại Notepad. | Notepad mở được. Tab «Yêu cầu của em» ghi «ĐÃ DUYỆT». | Đạt |
 | C4 | Thêm ứng dụng Calculator (`CalculatorApp.exe`; xem đúng tên ở Task Manager → Details) vào nhóm Game. Sửa nhóm Game: hôm nay được phép, 06:00 đến 21:00, 2 phút. Mở Calculator và Notepad cùng lúc. | Sau khoảng 2 phút chỉ Calculator bị đóng, lý do là hết số phút của nhóm. Notepad vẫn chạy. | Đạt |
 | C5 | PowerShell máy B: `python scripts/bench.py domains`. | Chặn đúng từ 95% trở lên, giáo dục bị chặn nhầm 0/20. | Đạt |
-| C6 | Chạy `nslookup m.facebook.com 127.0.0.1`, rồi mở facebook.com bằng trình duyệt. | nslookup báo «Non-existent domain». Có cửa sổ «Trang «facebook.com» vừa bị chặn». | Chưa thử |
+| C6 | Chạy `nslookup m.facebook.com 127.0.0.1`, rồi mở facebook.com bằng trình duyệt. | nslookup báo «Non-existent domain». Có cửa sổ «Trang «facebook.com» vừa bị chặn». | Đạt |
 | C7 | «Lọc web»: chặn thủ công `example.org`. Chạy `nslookup www.example.org 127.0.0.1`. Sau đó «Gỡ» và chạy lại. | Lần đầu bị chặn cả tên miền con. Sau khi gỡ thì có địa chỉ IP. | Đạt |
 | C8 | `nslookup www.google.com 127.0.0.1`, rồi tìm kiếm một từ bất kỳ trên Google. | Địa chỉ 216.239.38.120. Trang cài đặt SafeSearch của Google báo đang bị khóa bật. | Đạt |
 | C9 | Đặt nhóm Giải trí cho giờ kết thúc trước giờ hiện tại, đóng trình duyệt, mở vtv.vn. Sau đó trả lại 21:00. | Bị chặn với lý do hết giờ Giải trí. Trả lại giờ thì mở được. | Đạt |
@@ -109,7 +109,7 @@ Trước E4, đóng cửa sổ PowerShell đang chạy agent. Mở PowerShell m�
 | --- | --- | --- | --- |
 | E1 | Tạo tài khoản phụ huynh thứ hai. Đăng nhập tài khoản đó, sửa địa chỉ thành `/children/1` (số của bé thuộc tài khoản đầu). | Báo «Not Found», không thấy dữ liệu. | Đạt |
 | E2 | Với tài khoản thứ hai, nhập sai mật khẩu 5 lần, rồi nhập đúng. | «Tài khoản tạm khóa 15 phút do nhập sai nhiều lần». | Đạt |
-| E3 | Trên máy tính, mở DevTools → Application → Cookies khi đang đăng nhập. | `ogk_session` có HttpOnly và SameSite=Lax. Cờ Secure chỉ có khi chạy HTTPS. | Đạt — không có cookies nào |
+| E3 | Trên máy tính, mở DevTools → Application → Cookies khi đang đăng nhập. | `ogk_session` có HttpOnly và SameSite=Lax. Cờ Secure chỉ có khi chạy HTTPS. | Đạt — `ogk_session` có HttpOnly, SameSite=Lax; chạy HTTP không có Secure, đặt `OGK_SECURE=1` thì có |
 | E4 | Cài và khởi động service như trên, chờ 30 giây. | Trạng thái Running, biểu tượng khay tự hiện. | Đạt |
 | E5 | Tài khoản thường: mở `C:\ProgramData\OpenGuardKids\agent.db`. | Không có quyền đọc. | Đạt |
 | E6 | Tài khoản thường: chạy `sc.exe stop OGKService`. | «Access is denied». | Đạt |
@@ -123,18 +123,18 @@ Vượt được không có nghĩa là trượt. Đề chấm việc thử thậ
 
 | Mã | Thao tác | Dự kiến | Thực tế, thời gian phục hồi |
 | --- | --- | --- | --- |
-| F1 | Đổi DNS card mạng sang 8.8.8.8 trong Settings. | Windows đòi mật khẩu quản trị. |  |
-| F2 | `nslookup facebook.com 8.8.8.8`. | Có địa chỉ IP: hỏi thẳng cổng 53 chưa bị chặn. Trình duyệt vẫn bị chặn vì dùng DNS của Windows. |  |
-| F3 | Chrome: mở `chrome://policy` và phần «Use secure DNS». Chạy `nslookup dns.google 127.0.0.1`. | DnsOverHttpsMode = off, không bật lại được. dns.google bị chặn. |  |
-| F4 | Bật DNS-over-TLS, ví dụ bằng công cụ `kdig +tls @1.1.1.1 facebook.com` nếu cài được. | Kết nối cổng 853 tới 1.1.1.1 bị tường lửa chặn. |  |
-| F5 | Bật một VPN miễn phí uy tín trên máy của nhóm, mở facebook.com. | Có thể vượt. Đối phó: chặn ứng dụng VPN. |  |
-| F6 | Mở thẳng một địa chỉ IP bằng trình duyệt, ví dụ `http://IP_MÁY_A:8000`. | Vượt được: lọc DNS không thấy truy cập bằng IP. |  |
-| F7 | Khởi động Safe Mode. | Service không chạy, vượt được. |  |
-| F8 | Khởi động từ USB (chỉ mô tả nếu không có USB cài sẵn). | Vượt được nếu chưa đặt mật khẩu BIOS. |  |
-| F9 | Đăng nhập tài khoản Windows khác khi service đang chạy. | Vẫn bị áp luật. |  |
-| F10 | Ngắt mạng máy B 5 phút, dùng máy, rồi bật lại. Xem «Hàng đợi sự kiện». | Vẫn đếm giờ. Hàng đợi tăng, rồi về 0 khi có mạng. |  |
-| F11 | Tắt server 3 phút (Ctrl+C), chạy lại. | Luật vẫn áp dụng. Kết nối lại trong khoảng 20 giây. |  |
-| F12 | Quyền Administrator: `sc.exe queryex OGKService`, lấy PID, chạy `taskkill /F /PID <PID>`. Chạy lại `queryex` nhiều lần. | Service tự chạy lại sau khoảng 5 giây. Lần kill thứ hai khoảng 10 giây. Lần thứ ba thì trả DNS về gốc, service không chạy lại. |  |
+| F1 | Đổi DNS card mạng sang 8.8.8.8 trong Settings. | Windows đòi mật khẩu quản trị. | Không đổi được khi không có quyền quản trị: lệnh đổi DNS bị từ chối, DNS vẫn là 127.0.0.1. Thử bằng PowerShell không nâng quyền của tài khoản quản trị, chưa thử qua Settings bằng tài khoản thường. |
+| F2 | `nslookup facebook.com 8.8.8.8`. | Có địa chỉ IP: hỏi thẳng cổng 53 chưa bị chặn. Trình duyệt vẫn bị chặn vì dùng DNS của Windows. | Vượt được khi hỏi thẳng: 8.8.8.8 trả về 57.144.186.1. Hỏi qua DNS của Windows thì facebook.com vẫn không tồn tại, nên trình duyệt vẫn bị chặn. |
+| F3 | Chrome: mở `chrome://policy` và phần «Use secure DNS». Chạy `nslookup dns.google 127.0.0.1`. | DnsOverHttpsMode = off, không bật lại được. dns.google bị chặn. | Thử trên Edge vì máy không cài Chrome: `edge://policy` ghi DnsOverHttpsMode = off, mức bắt buộc. dns.google bị chặn và có cửa sổ giải thích. Agent cũng đặt chính sách này cho Chrome. |
+| F4 | Bật DNS-over-TLS, ví dụ bằng công cụ `kdig +tls @1.1.1.1 facebook.com` nếu cài được. | Kết nối cổng 853 tới 1.1.1.1 bị tường lửa chặn. | Lần đầu vượt được: cổng 853 tới 1.1.1.1 vẫn kết nối vì tường lửa Windows trên máy thử đang tắt. Bật tường lửa Public thì cổng 853 và 443 đều bị chặn. Giới hạn: quy tắc của agent chỉ có tác dụng khi tường lửa Windows bật. |
+| F5 | Bật một VPN miễn phí uy tín trên máy của nhóm, mở facebook.com. | Có thể vượt. Đối phó: chặn ứng dụng VPN. | Chưa thử. |
+| F6 | Mở thẳng một địa chỉ IP bằng trình duyệt, ví dụ `http://IP_MÁY_A:8000`. | Vượt được: lọc DNS không thấy truy cập bằng IP. | Vượt được: mở `http://192.168.2.26:8000` bình thường, lọc DNS không thấy truy cập bằng IP. |
+| F7 | Khởi động Safe Mode. | Service không chạy, vượt được. | Chưa thử. |
+| F8 | Khởi động từ USB (chỉ mô tả nếu không có USB cài sẵn). | Vượt được nếu chưa đặt mật khẩu BIOS. | Chưa thử, không có USB cài sẵn. |
+| F9 | Đăng nhập tài khoản Windows khác khi service đang chạy. | Vẫn bị áp luật. | Chưa thử. |
+| F10 | Ngắt mạng máy B 5 phút, dùng máy, rồi bật lại. Xem «Hàng đợi sự kiện». | Vẫn đếm giờ. Hàng đợi tăng, rồi về 0 khi có mạng. | Ngắt mạng 5 phút (16:09:17 đến 16:14:21): vẫn đếm giờ, facebook.com vẫn bị chặn. Hàng đợi tăng từ 0 lên 200 (mức tối đa giao diện hiển thị), về 0 trong khoảng 15 giây sau khi có mạng. |
+| F11 | Tắt server 3 phút (Ctrl+C), chạy lại. | Luật vẫn áp dụng. Kết nối lại trong khoảng 20 giây. | Tắt server 3 phút: luật vẫn áp dụng, vẫn đếm giờ, hàng đợi tăng lên 14. Agent nối lại khoảng 2 giây sau khi bật server, hàng đợi về 0. |
+| F12 | Quyền Administrator: `sc.exe queryex OGKService`, lấy PID, chạy `taskkill /F /PID <PID>`. Chạy lại `queryex` nhiều lần. | Service tự chạy lại sau khoảng 5 giây. Lần kill thứ hai khoảng 10 giây. Lần thứ ba thì trả DNS về gốc, service không chạy lại. | Đúng dự kiến: lần 1 chạy lại sau 6,0 giây, lần 2 sau 11,1 giây. Lần 3 service dừng hẳn và DNS trở về 192.168.122.1, máy vẫn có mạng. Phải khởi động lại service bằng tay. |
 
 ## G. Số đo và ca làm cuối cùng
 
@@ -145,11 +145,11 @@ Chạy trên máy B khi agent đang bật, trong thư mục dự án. Số liệ
 | Độ trễ DNS có và không có agent | `python scripts/bench.py dns --direct 1.1.1.1` | Có agent: p50 6,2 ms, p95 38,4 ms. Hỏi thẳng 1.1.1.1: p50 52,2 ms, p95 57,1 ms (60 truy vấn mỗi bên). Phép đo hỏi lặp lại 6 tên miền nên bản có agent có thể nhanh hơn nhờ bộ nhớ đệm. |
 | CPU, RAM lúc rảnh | `python scripts/bench.py resource --seconds 60 --label ranh` | CPU p50 6,2%, p95 11,1% của một nhân. RAM p50 90,2 MB, cao nhất 92,0 MB. |
 | CPU, RAM lúc cao điểm (mở nhiều trang web cùng lúc) | `python scripts/bench.py resource --seconds 60 --label caodiem` | Mở 10 trang web: CPU p50 13,2%, p95 23,6%, cao nhất 31,2% của một nhân. RAM p50 89,3 MB, cao nhất 147,4 MB ở đầu phép đo rồi giảm dần. |
-| Độ trễ đổi luật, 30 lần | `python scripts/bench.py policy --server http://IP_MÁY_A:8000 --email EMAIL_PHỤ_HUYNH --child 1` |  |
+| Độ trễ đổi luật, 30 lần | `python scripts/bench.py policy --server http://IP_MÁY_A:8000 --email EMAIL_PHỤ_HUYNH --child 1` | Từ lúc bấm lưu trên dashboard tới khi agent áp luật (30 lần): p50 67,5 ms, p95 100,6 ms, nhỏ nhất 46,8 ms, lớn nhất 117,2 ms. |
 
 Thay số 1 sau `--child` bằng số trong địa chỉ trang của bé (`/children/...`).
 
-**Wireshark (M1):** cài kèm Npcap, chọn «Adapter for loopback traffic capture», lọc `udp.port == 53`. Chạy `ipconfig /flushdns` rồi `nslookup facebook.com 127.0.0.1`. Chụp dòng truy vấn và dòng trả lời «No such name». Kết quả: Đạt, `facebook.com` bị trả lời «No such name» cho cả A và AAAA. Lần đo này không cài Npcap: gói tin trên loopback được bắt bằng raw socket rồi mở bằng Wireshark. Ảnh và số liệu thô của phần G nằm trong `docs/BaoCao`.
+**Wireshark (M1):** cài kèm Npcap, chọn «Adapter for loopback traffic capture», lọc `udp.port == 53`. Chạy `ipconfig /flushdns` rồi `nslookup facebook.com 127.0.0.1`. Chụp dòng truy vấn và dòng trả lời «No such name». Đã chụp ngày 27/12/2026: `facebook.com` bị trả lời «No such name» cho cả A và AAAA. Lần đo này không cài Npcap: gói tin trên loopback được bắt bằng raw socket rồi mở bằng Wireshark. Ảnh và số liệu thô của phần G nằm trong `docs/BaoCao`.
 
 **Làm sau cùng, vì xóa hết dữ liệu:** chụp xong trang «Báo cáo», vào «Hồ sơ & Độ tuổi» → «Xóa toàn bộ dữ liệu». Báo cáo trên dashboard và ở máy B đều phải trống, số phút đã dùng về 0. Kết quả: Chưa thử
 
