@@ -151,9 +151,9 @@ Thay số 1 sau `--child` bằng số trong địa chỉ trang của bé (`/chil
 
 **Wireshark (M1):** cài kèm Npcap, chọn «Adapter for loopback traffic capture», lọc `udp.port == 53`. Chạy `ipconfig /flushdns` rồi `nslookup facebook.com 127.0.0.1`. Chụp dòng truy vấn và dòng trả lời «No such name». Đã chụp ngày 27/12/2026: `facebook.com` bị trả lời «No such name» cho cả A và AAAA. Lần đo này không cài Npcap: gói tin trên loopback được bắt bằng raw socket rồi mở bằng Wireshark. Ảnh và số liệu thô của phần G nằm trong `docs/BaoCao`.
 
-**Làm sau cùng, vì xóa hết dữ liệu:** chụp xong trang «Báo cáo», vào «Hồ sơ & Độ tuổi» → «Xóa toàn bộ dữ liệu». Báo cáo trên dashboard và ở máy B đều phải trống, số phút đã dùng về 0. Kết quả: Chưa thử
+**Làm sau cùng, vì xóa hết dữ liệu:** chụp xong trang «Báo cáo», vào «Hồ sơ & Độ tuổi» → «Xóa toàn bộ dữ liệu». Báo cáo trên dashboard và ở máy B đều phải trống, số phút đã dùng về 0. Kết quả: Đạt — server còn 0 yêu cầu, chỉ có 1 sự kiện mới phát sinh sau khi xóa; máy B trống, số phút đã dùng đếm lại từ 0
 
-**Gỡ cài đặt:** `.\scripts\ogk_service.ps1 -Action uninstall`, rồi kiểm tra máy B vẫn vào mạng bình thường. Kết quả: Chưa thử
+**Gỡ cài đặt:** `.\scripts\ogk_service.ps1 -Action uninstall`, rồi kiểm tra máy B vẫn vào mạng bình thường. Kết quả: Đạt — service, quy tắc tường lửa và chính sách trình duyệt đã gỡ, DNS về DHCP, vào mạng bình thường; biểu tượng khay phải tự đóng bằng tay
 
 ## Ảnh cần cho báo cáo
 
