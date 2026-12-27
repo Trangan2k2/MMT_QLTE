@@ -306,3 +306,9 @@ def test_verify_enrollment_online_revoked_vs_offline(tmp_path):
     c.post(f"/children/{cid}/devices/{did}/revoke", data={"csrf": csrf_tok})
     assert verify_enrollment_online(data_dir, "http://testserver", client_factory=factory) is False
     assert is_enrolled(data_dir)[0] is False
+
+
+def test_child_page_uses_theme_colors_only():
+    """Màu ghi cứng không đổi theo giao diện tối: thông báo ghép đôi từng là chữ sáng trên nền sáng."""
+    html = (Path(__file__).resolve().parent.parent / "app/templates/child.html").read_text(encoding="utf-8")
+    assert re.findall(r"#[0-9a-fA-F]{6}\b", html) == []

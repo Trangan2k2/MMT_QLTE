@@ -10,8 +10,8 @@
  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Đăng xuất</button></form>
 </aside>
 <main>
-<div id="live-banner" class="card" role="status" aria-live="polite" style="display:none;border-left:4px solid #0f766e;margin-bottom:1rem"></div>
-{% if paired %}<div id="paired-banner" class="card" role="status" style="border-left:4px solid #0f766e;background:#ecfdf5;margin-bottom:1rem">
+<div id="live-banner" class="card" role="status" aria-live="polite" style="display:none;border-left:4px solid var(--teal);margin-bottom:1rem"></div>
+{% if paired %}<div id="paired-banner" class="card" role="status" style="border-left:4px solid var(--teal);background:var(--teal-soft);margin-bottom:1rem">
  <b>Kết nối thành công!</b> Thiết bị <b>{{ paired }}</b> đã ghép đôi với hồ sơ {{ c.name }}.
 </div>{% endif %}
 
@@ -33,7 +33,7 @@
   <div class="strip" role="img" aria-label="{{ g.name }} {{ g.start }} đến {{ g.end }}"><i style="left:{{ g.s }}%;width:{{ g.w }}%"></i><b style="left:{{ nowpct }}%"></b></div></div>
   <span class="tag {{ g.cls }}">{{ g.label }}</span></div>{% endfor %}
  <p class="mute small">Dải trên là 24 giờ trong ngày, vạch đen là bây giờ.</p></div>
-{% if anomalies %}<div class="card" style="border-left:4px solid #b45309"><h2>Cảnh báo hệ thống (7 ngày qua)</h2>
+{% if anomalies %}<div class="card" style="border-left:4px solid var(--amber)"><h2>Cảnh báo hệ thống (7 ngày qua)</h2>
  {% for an in anomalies %}<div class="row"><span class="grow"><b>{{ "Lệch / chỉnh giờ hệ thống" if an.type == "clock_anomaly" else "Dịch vụ Agent bị dừng" }}</b>{% if an.subject %} · {{ an.subject }}{% endif %}</span><span class="mute small">{{ an.ts.strftime("%d/%m %H:%M") }}</span></div>{% endfor %}</div>{% endif %}
 <p class="note">Phần mềm chỉ ghi tổng thời lượng để áp hạn mức. Không lưu nội dung con làm trong app, không ảnh màn hình.</p>
 
@@ -293,10 +293,10 @@
         const devLabel = d.latest_device || "Thiết bị mới";
         const dname = escHtml(devLabel);
         if (codeBox) {
-          codeBox.innerHTML = `<p style="color:#0f766e;font-weight:600">Kết nối thành công! Đang chuyển về trang Tổng quan...</p>`;
+          codeBox.innerHTML = `<p style="color:var(--teal);font-weight:600">Kết nối thành công! Đang chuyển về trang Tổng quan...</p>`;
         }
         history.replaceState(null, "", "/children/{{ c.id }}?tab=" + encodeURIComponent(currentTab));
-        banner.style.background = "#ecfdf5";
+        banner.style.background = "var(--teal-soft)";
         showBanner(`<b>Kết nối thành công!</b> ${dname} đã ghép đôi. Đang chuyển về trang Tổng quan...`);
         setTimeout(() => {
           location.href = "/children/{{ c.id }}?tab=overview&paired=" + encodeURIComponent(devLabel);
@@ -306,7 +306,7 @@
       if (typeof d.device_count === "number" && d.device_count > seenDevs) {
         seenDevs = d.device_count;
         const dname = escHtml(d.latest_device || "Thiết bị mới");
-        banner.style.background = "#ecfdf5";
+        banner.style.background = "var(--teal-soft)";
         showBanner(`<b>Kết nối thành công!</b> ${dname} đã ghép đôi. <a href="/children/{{ c.id }}?tab=overview">Về Tổng quan</a> · <a href="/children/{{ c.id }}?tab=remote">Xem thiết bị</a>`);
       } else if (d.latest_request && d.latest_request.id > seenReq) {
         seenReq = d.latest_request.id;
