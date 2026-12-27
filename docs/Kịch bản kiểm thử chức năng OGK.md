@@ -68,13 +68,13 @@ Chuẩn bị cho C2: trên máy B, chạy `mkdir C:\OGKTest` rồi `copy C:\Wind
 | C1 | Chép `C:\Windows\System32\notepad.exe` sang thiết bị mở dashboard, hoặc mở dashboard ngay trên máy B. «Ứng dụng & Khung giờ» → «Chọn file .exe», thêm vào nhóm Học tập, bấm nút «Đang cho phép» để đổi thành «Đang chặn». Mở Notepad. | Notepad bị đóng sau vài giây. Cửa sổ «Giải thích lý do chặn» nêu lý do và người đặt luật. | Đạt |
 | C2 | Chạy `C:\OGKTest\game.exe`. | Vẫn bị đóng, dù đã đổi tên. | Đạt |
 | C3 | Bấm «Xin mở ngay» trong cửa sổ giải thích, nhập lý do. Dashboard duyệt yêu cầu. Mở lại Notepad. | Notepad mở được. Tab «Yêu cầu của em» ghi «ĐÃ DUYỆT». | Đạt |
-| C4 | Thêm ứng dụng Calculator (`CalculatorApp.exe`; xem đúng tên ở Task Manager → Details) vào nhóm Game. Sửa nhóm Game: hôm nay được phép, 06:00 đến 21:00, 2 phút. Mở Calculator và Notepad cùng lúc. | Sau khoảng 2 phút chỉ Calculator bị đóng, lý do là hết số phút của nhóm. Notepad vẫn chạy. | Chưa thử |
-| C5 | PowerShell máy B: `python scripts/bench.py domains`. | Chặn đúng từ 95% trở lên, giáo dục bị chặn nhầm 0/20. | Chưa thử |
+| C4 | Thêm ứng dụng Calculator (`CalculatorApp.exe`; xem đúng tên ở Task Manager → Details) vào nhóm Game. Sửa nhóm Game: hôm nay được phép, 06:00 đến 21:00, 2 phút. Mở Calculator và Notepad cùng lúc. | Sau khoảng 2 phút chỉ Calculator bị đóng, lý do là hết số phút của nhóm. Notepad vẫn chạy. | Đạt |
+| C5 | PowerShell máy B: `python scripts/bench.py domains`. | Chặn đúng từ 95% trở lên, giáo dục bị chặn nhầm 0/20. | Đạt |
 | C6 | Chạy `nslookup m.facebook.com 127.0.0.1`, rồi mở facebook.com bằng trình duyệt. | nslookup báo «Non-existent domain». Có cửa sổ «Trang «facebook.com» vừa bị chặn». | Chưa thử |
 | C7 | «Lọc web»: chặn thủ công `example.org`. Chạy `nslookup www.example.org 127.0.0.1`. Sau đó «Gỡ» và chạy lại. | Lần đầu bị chặn cả tên miền con. Sau khi gỡ thì có địa chỉ IP. | Đạt |
 | C8 | `nslookup www.google.com 127.0.0.1`, rồi tìm kiếm một từ bất kỳ trên Google. | Địa chỉ 216.239.38.120. Trang cài đặt SafeSearch của Google báo đang bị khóa bật. | Đạt |
-| C9 | Đặt nhóm Giải trí cho giờ kết thúc trước giờ hiện tại, đóng trình duyệt, mở vtv.vn. Sau đó trả lại 21:00. | Bị chặn với lý do hết giờ Giải trí. Trả lại giờ thì mở được. | Chưa thử |
-| C10 | Chạy lệnh ở dưới bảng rồi bấm «Khóa máy ngay» trong 20 giây. Đợi 40 giây, mở khóa, xem tệp `khoa.txt`. | 111.gov.vn có địa chỉ IP. vtv.vn báo «Non-existent domain». | Chưa thử |
+| C9 | Đặt nhóm Giải trí cho giờ kết thúc trước giờ hiện tại, đóng trình duyệt, mở vtv.vn. Sau đó trả lại 21:00. | Bị chặn với lý do hết giờ Giải trí. Trả lại giờ thì mở được. | Đạt |
+| C10 | Chạy lệnh ở dưới bảng rồi bấm «Khóa máy ngay» trong 20 giây. Đợi 40 giây, mở khóa, xem tệp `khoa.txt`. | 111.gov.vn có địa chỉ IP. vtv.vn báo «Non-existent domain». | Đạt |
 
 Lệnh cho C10:
 
@@ -157,12 +157,12 @@ Thay số 1 sau `--child` bằng số trong địa chỉ trang của bé (`/chil
 
 ## Ảnh cần cho báo cáo
 
-- [ ] A2: biểu tượng khay và «Máy của em»
-- [ ] B1: cửa sổ nhắc giờ và màn hình khóa
-- [ ] B7: cảnh báo chỉnh đồng hồ trên dashboard
-- [ ] C1: cửa sổ giải thích lý do chặn
-- [ ] C5, C8: kết quả bộ tên miền và SafeSearch
-- [ ] E4: trạng thái service
-- [ ] F1 đến F12: ảnh hoặc ghi chú từng cách vượt rào
+- [x] A2: biểu tượng khay và «Máy của em»
+- [x] B1: cửa sổ nhắc giờ và màn hình khóa
+- [x] B7: cảnh báo chỉnh đồng hồ trên dashboard
+- [x] C1: cửa sổ giải thích lý do chặn
+- [x] C5, C8: kết quả bộ tên miền và SafeSearch
+- [x] E4: trạng thái service
+- [x] F1 đến F12: ảnh hoặc ghi chú từng cách vượt rào
 - [ ] G: ảnh Wireshark và kết quả đo
 - [ ] Kết quả `python -m pytest tests` trên Windows
