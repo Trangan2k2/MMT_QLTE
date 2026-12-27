@@ -93,12 +93,16 @@ function Stop-OgkService {
     Invoke-DnsScript -DnsAction 'restore'
 }
 
-function Restart-OgkService {
-    Stop-OgkService
-    # Giao diện cũ vẫn mở sau khi service dừng; đóng lại để service mở bản dùng code mới
+# Giao diện của trẻ chạy trong phiên đăng nhập nên vẫn mở sau khi service dừng
+function Close-OgkWindows {
     Get-CimInstance Win32_Process |
         Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match '-m agent\.(start|tray_ui)' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Restart-OgkService {
+    Stop-OgkService
+    Close-OgkWindows   # để service mở bản dùng code mới
     Start-OgkService
 }
 
@@ -124,6 +128,7 @@ function Uninstall-OgkService {
     } else {
         Write-Host "[OGK-SVC] Service $ServiceName chưa được cài đặt."
     }
+    Close-OgkWindows
     # Gỡ đăng ký tự khởi động Tray UI
     try {
         Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "OpenGuardKidsTray" -ErrorAction SilentlyContinue

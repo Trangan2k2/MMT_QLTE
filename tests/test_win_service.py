@@ -368,3 +368,8 @@ def test_ogk_service_ps1_structure_and_balance():
         "status",
     ]:
         assert token in content, f"Thiếu thành phần bắt buộc '{token}' trong ogk_service.ps1"
+
+    # Service dừng thì giao diện của trẻ vẫn mở: khởi động lại và gỡ cài đặt đều phải đóng nó
+    for name in ("Restart-OgkService", "Uninstall-OgkService"):
+        body = content.split(f"function {name} {{", 1)[1].split("\nfunction ", 1)[0]
+        assert "Close-OgkWindows" in body, name
