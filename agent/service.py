@@ -24,6 +24,7 @@ from .local_store import LocalStore
 from .net_client import AgentNetClient, enroll_error_message
 from .screen_time import ScreenTimeTracker, windows_idle_seconds, windows_session_locked
 from .win_acl import harden_data_dir
+from .win_conn import cut_connections
 from .win_dns import WindowsDNSManager
 from .win_session import launch_tray_in_active_session
 
@@ -33,6 +34,7 @@ TRAY_RELAUNCH_SEC = 15.0     # chu kỳ service thử mở lại giao diện
 TRAY_HUNG_SEC = 30.0         # giao diện còn sống nhưng im lặng: chờ chừng này rồi mới đóng và mở lại
 PAUSE_MAX_MIN = 120          # tạm nghỉ của phụ huynh kéo dài tối đa 2 giờ
 TRAY_GIVE_UP_SEC = 120.0     # không hiện lại được biểu tượng thì agent tự dừng (F5: không có chế độ ẩn)
+CUT_WINDOW_SEC = 90.0        # sau khi luật đổi, trình duyệt còn nhớ IP cũ chừng 1 phút nên phải cắt lặp lại
 DEFAULT_POLICY = {"daily_limit_min": 120, "web": {}, "apps": [], "safesearch": True, "exempt": []}
 
 
@@ -91,6 +93,7 @@ class AgentRunner:
         require_tray: bool = False,
         launch_tray_fn=launch_tray_in_active_session,
         hosts_fallback: bool = False,
+        cut_connections_fn=cut_connections,
     ):
         self.data_dir = Path(data_dir)
         self.store = LocalStore(self.data_dir / "agent.db")
@@ -162,6 +165,10 @@ class AgentRunner:
         self.hosts_fallback = hosts_fallback
         self._hosts_limit_active: bool | str | None = None
         self._last_net_snapshot = None
+        self._cut_connections = cut_connections_fn
+        self._cut_sig: str | None = None
+        self._cut_until = 0.0
+        self._cut_logged: tuple[int, int] | None = None
         self.dns_error = ""
         self._urgent_event_flush = threading.Event()
         self._win_ctrl_handler_ref = None
@@ -539,6 +546,38 @@ class AgentRunner:
             print("[DNS] Phát hiện card mạng chưa được lọc — đang áp lại DNS.")
             self._apply_system_dns()
 
+    def _cut_stale_connections(self):
+        """Luật vừa đổi (hết tạm nghỉ, hết giờ, khóa máy, chặn trang): ngắt kết nối cũ tới các trang nay bị chặn."""
+        if not self.manage_dns:
+            return
+        st = self._dns_runtime_state()
+        sig = json.dumps([st, [self.policy.get(k) for k in ("web", "custom_block", "exempt")]], sort_keys=True)
+        now_m = time.monotonic()
+        just_changed = sig != self._cut_sig
+        if just_changed:
+            self._cut_sig = sig
+            self._cut_until = now_m + CUT_WINDOW_SEC
+            self._cut_logged = None
+        if st["paused"] or now_m >= self._cut_until:
+            return
+
+        def should_cut(ip: str) -> bool:
+            verdict = self.dns.ip_verdict(ip)
+            # IP dùng chung với trang được phép: chỉ cắt đúng một lần để trang đó tự nối lại được
+            return verdict == "block" or (verdict == "shared" and just_changed)
+
+        try:
+            cut, failed, v6 = self._cut_connections(should_cut)
+        except Exception as e:   # không để lỗi ở đây làm dừng vòng lặp áp luật
+            print(f"[NET] Không kiểm tra được kết nối cũ: {type(e).__name__}: {e}")
+            self._cut_until = 0.0
+            return
+        if cut:
+            print(f"[NET] Đã ngắt {cut} kết nối cũ tới trang vừa bị chặn.")
+        if (failed or v6) and self._cut_logged != (failed, v6):
+            self._cut_logged = (failed, v6)
+            print(f"[NET] Chưa ngắt được: {failed} kết nối lỗi, {v6} kết nối IPv6 (Windows không hỗ trợ).")
+
     def _flush_os_dns_cache(self):
         if not self.manage_dns:
             return
@@ -771,6 +810,7 @@ class AgentRunner:
             except httpx.HTTPError as e:
                 return False, enroll_error_message(e, self.net.server_url)
             self.store.clear_child_data()
+            self.dns.forget_resolved()
             self.locked = self._locked_by_quota = self._locked_by_schedule = False
             self._schedule_override_slot = None
             self._set_pause(None)
@@ -858,6 +898,7 @@ class AgentRunner:
                         lock_os_screen(lock_fn=self._os_lock_fn)
             elif ctype == "wipe_local":
                 self.store.wipe_local()
+                self.dns.forget_resolved()
                 self.tracker.used_today_sec = 0.0
                 self.extra_min = 0
                 self.apps.reset_daily()
@@ -1016,6 +1057,8 @@ class AgentRunner:
                         on_start=self._on_app_start,
                         daily_exhausted=daily_exhausted,
                     )
+
+                self._cut_stale_connections()
 
                 now_m = time.monotonic()
                 if self.manage_dns and dns_started and now_m - last_net_check >= 15.0:

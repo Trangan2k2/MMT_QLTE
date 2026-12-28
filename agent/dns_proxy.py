@@ -1,4 +1,5 @@
 """DNS Proxy cục bộ (127.0.0.1:53 UDP+TCP) lọc tên miền theo danh mục, hạn mức limit, SafeSearch, DoH và NT6."""
+import ipaddress
 import json
 import re
 import secrets
@@ -7,6 +8,7 @@ import struct
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
 
@@ -20,6 +22,7 @@ from .config import (
     second_level_domain,
 )
 
+MAX_RESOLVED_IPS = 4096   # số IP nhớ trong RAM để biết kết nối đang mở thuộc trang nào
 _REPORTABLE_DOMAIN_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -241,6 +244,30 @@ def clamp_dns_ttl(packet: bytes, max_ttl: int = 30) -> bytes:
     return bytes(buf)
 
 
+def answer_ips(packet: bytes) -> list[str]:
+    """Các địa chỉ A/AAAA trong phần trả lời; gói hỏng thì trả danh sách rỗng."""
+    if len(packet) < 12:
+        return []
+    qdcount, ancount = struct.unpack("!HH", packet[4:8])
+    idx = 12
+    for _ in range(qdcount):
+        nxt = _skip_dns_name(packet, idx)
+        if nxt is None:
+            return []
+        idx = nxt + 4
+    ips = []
+    for _ in range(ancount):
+        nxt = _skip_dns_name(packet, idx)
+        if nxt is None or nxt + 10 > len(packet):
+            break
+        rtype, _rclass, _ttl, rdlength = struct.unpack("!HHIH", packet[nxt:nxt + 10])
+        rdata = packet[nxt + 10:nxt + 10 + rdlength]
+        if (rtype, len(rdata)) in ((1, 4), (28, 16)):
+            ips.append(str(ipaddress.ip_address(rdata)))
+        idx = nxt + 10 + rdlength
+    return ips
+
+
 def _is_reportable_domain(sld: str) -> bool:
     if not sld or len(sld) > 100 or "." not in sld:
         return False
@@ -287,6 +314,9 @@ class DNSProxyServer:
         self._upstream_lock = threading.Lock()
         self._upstream_servers: list[tuple[str, int]] = list(upstream_servers or [])
         self._upstream_down_until: dict[tuple[str, int], float] = {}
+        # IP -> các tên miền đã phân giải ra nó. Chỉ nằm trong RAM, không ghi đĩa và không gửi lên máy chủ (NT2)
+        self._resolved: OrderedDict[str, set[str]] = OrderedDict()
+        self._resolved_lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._sock6: socket.socket | None = None
         self._tcp_sock: socket.socket | None = None
@@ -327,19 +357,51 @@ class DNSProxyServer:
         now_m = time.monotonic()
         return sorted(deduped, key=lambda it: self._upstream_down_until.get(it, 0.0) > now_m)
 
+    def _remember(self, qname: str, resp: bytes | None) -> bytes | None:
+        ips = answer_ips(resp) if resp else []
+        with self._resolved_lock:
+            for ip in ips:
+                self._resolved.setdefault(ip, set()).add(qname)
+                self._resolved.move_to_end(ip)
+            while len(self._resolved) > MAX_RESOLVED_IPS:
+                self._resolved.popitem(last=False)
+        return resp
+
+    def forget_resolved(self) -> None:
+        with self._resolved_lock:
+            self._resolved.clear()
+
+    def ip_verdict(self, ip: str) -> str:
+        """Kết nối đang mở tới IP này theo luật hiện tại: 'block', 'shared' (chung IP với trang được phép) hoặc 'allow'."""
+        with self._resolved_lock:
+            domains = set(self._resolved.get(ip, ()))
+        if ip in self.always_allow_hosts or domains & self.always_allow_hosts:
+            return "allow"
+        pol = self.get_policy()
+        rstate = self.get_runtime_state() if self.get_runtime_state else None
+        if rstate and rstate.get("paused"):
+            return "allow"
+        results = [decide_domain(d, pol, self.catalog, runtime_state=rstate) for d in domains]
+        if any(detail in ("nt6_exempt", "parent_exempt") for _, detail in results):
+            return "allow"   # không bao giờ làm gián đoạn trang khẩn cấp, trường học (NT6)
+        blocked = sum(action == "block" for action, _ in results)
+        if not blocked:
+            return "allow"
+        return "block" if blocked == len(results) else "shared"
+
     def handle_packet(self, packet: bytes) -> bytes:
         parsed = parse_dns_question(packet)
         if not parsed:
             return packet
         qname, qtype, _qclass, q_end = parsed
         if qname in self.always_allow_hosts:
-            return self._forward_upstream(packet) or build_servfail(packet, q_end)
+            return self._remember(qname, self._forward_upstream(packet)) or build_servfail(packet, q_end)
         pol = self.get_policy()
         rstate = self.get_runtime_state() if self.get_runtime_state else None
         if rstate and rstate.get("paused") and not match_domain_suffix(qname, DOH_ENDPOINTS):
             # Phụ huynh tạm nghỉ: không lọc và không ghi nhận. Điểm cuối DoH vẫn chặn, nếu không trình duyệt có thể
             # chuyển sang DNS mã hóa rồi tiếp tục bỏ qua bộ lọc sau khi hết giờ nghỉ.
-            return self._forward_upstream(packet) or build_servfail(packet, q_end)
+            return self._remember(qname, self._forward_upstream(packet)) or build_servfail(packet, q_end)
         action, detail = decide_domain(qname, pol, self.catalog, runtime_state=rstate)
         sld = second_level_domain(qname)
         reportable = _is_reportable_domain(sld)
@@ -356,13 +418,13 @@ class DNSProxyServer:
                 ip_str = SAFESEARCH_FALLBACK_IPS.get(detail, "216.239.38.120")
                 if self.on_event and reportable:
                     self.on_event("domain_query", sld, "safesearch")
-                return build_a_response(packet, q_end, ip_str, ttl=30)
+                return self._remember(qname, build_a_response(packet, q_end, ip_str, ttl=30))
             # Chặn bản ghi AAAA (28) / HTTPS (65) của SafeSearch để trình duyệt không đi vòng qua IPv6/QUIC
             return build_empty_noerror(packet, q_end)
 
         if self.on_event and qtype in (1, 28) and reportable:
             self.on_event("domain_query", sld, detail)
-        return self._forward_upstream(packet) or build_servfail(packet, q_end)
+        return self._remember(qname, self._forward_upstream(packet)) or build_servfail(packet, q_end)
 
     def _forward_upstream_tcp(self, packet: bytes, host: str, port: int, timeout: float = 2.0) -> bytes | None:
         try:

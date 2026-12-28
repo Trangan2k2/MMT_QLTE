@@ -369,7 +369,7 @@ Kết quả mong đợi: **211/211 PASSED trên Linux** (cần `node` để ch�
 - **Lỗi `Address already in use` trên cổng `5353` / `PermissionError` cổng `53`**: Cổng `5353` thường bị `avahi-daemon` (mDNS) chiếm; hãy dùng `python -m agent.start` (tự chọn `15353`) hoặc truyền `--dns-port 15353`.
 - **Lỗi thiếu `tkinter` trên Linux**: Cài thêm gói `sudo apt install python3-tk` (Ubuntu/Debian) hoặc `sudo pacman -S tk` (Arch), hoặc chạy kèm `--no-gui`.
 - **Trang nhóm «Hạn chế» bị chặn dù không chọn «Chặn»**: «Hạn chế» chỉ mở trong khung giờ/hạn mức của nhóm Giải trí (mặc định 06:00–21:00). Test ban đêm thì đổi khung giờ nhóm hoặc chọn «Cho phép».
-- **Đã chặn nhưng tab đang mở vẫn chạy**: kết nối cũ của trình duyệt còn sống; đóng tab/trình duyệt rồi mở lại. Trình duyệt đang chạy lúc bật Agent lần đầu cần khởi động lại để nhận chính sách tắt DoH.
+- **Đã chặn nhưng tab đang mở vẫn chạy**: Agent tự ngắt kết nối IPv4 cũ của trình duyệt trong 90 giây sau khi luật đổi, nhưng nội dung đã tải vẫn nằm trên màn hình tới khi tải lại trang. Kết nối IPv6, hoặc kết nối có từ trước khi Agent khởi động, không ngắt được: đóng trình duyệt rồi mở lại. Trình duyệt đang chạy lúc bật Agent lần đầu cần khởi động lại để nhận chính sách tắt DoH.
 - **Đăng nhập sai 5 lần bị khóa 15 phút**: Cơ chế chống brute-force; chờ 15 phút hoặc xóa `ogk.db` và seed lại khi test cục bộ.
 
 ---

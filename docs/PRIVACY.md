@@ -23,7 +23,7 @@ Tên trẻ và lời nhắn trong yêu cầu được mã hóa AES-256-GCM trên
 
 **Ghi chú về thời hạn:** nút «Xóa toàn bộ dữ liệu» xóa sự kiện và yêu cầu của trẻ trên server và trong bộ đệm của agent. Hiện **chưa có** nút xóa hồ sơ trẻ hoặc tài khoản phụ huynh; người vận hành máy chủ phải xóa trong cơ sở dữ liệu.
 
-**Khi phụ huynh bật «Tạm nghỉ»:** agent không ghi nhận ứng dụng, trang web hay thời lượng trong suốt thời gian nghỉ. **Nhắc nghỉ mắt** chỉ chạy trên máy của trẻ, không gửi gì lên server. **Mật khẩu nhập khi gỡ cài đặt** chỉ gửi tới máy chủ để kiểm tra, không lưu trên máy của trẻ.
+**Khi phụ huynh bật «Tạm nghỉ»:** agent không ghi nhận ứng dụng, trang web hay thời lượng trong suốt thời gian nghỉ. Agent chỉ nhớ tạm trong RAM địa chỉ IP của các tên miền đã phân giải (tối đa 4096 IP), để ngắt kết nối cũ khi trang bị chặn; bảng này không ghi ra đĩa, không gửi lên server và mất khi agent dừng. **Nhắc nghỉ mắt** chỉ chạy trên máy của trẻ, không gửi gì lên server. **Mật khẩu nhập khi gỡ cài đặt** chỉ gửi tới máy chủ để kiểm tra, không lưu trên máy của trẻ.
 
 **Ba loại sự kiện ngoài danh sách của đề** và lý do giữ lại:
 
