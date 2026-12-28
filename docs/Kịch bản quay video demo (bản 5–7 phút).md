@@ -1,4 +1,4 @@
-# Kịch bản quay video demo, bản 5–7 phút
+t # Kịch bản quay video demo, bản 5–7 phút
 
 Đề yêu cầu video 5–7 phút, có phụ đề hoặc thuyết minh tiếng Việt, nộp tại `demo/video.mp4`. Bản này dài khoảng 6 phút 30 giây.
 
