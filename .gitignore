@@ -24,3 +24,7 @@ dist/
 certs/
 results/
 graphify-out/
+
+# Video nộp riêng, xem link YouTube trên bìa báo cáo
+demo/*.mp4
+demo/caNhan/
