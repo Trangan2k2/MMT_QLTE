@@ -17,7 +17,7 @@
 | `events.ts`, `type`, `duration_sec` | Server (`events`) & Agent (`event_queue`) | Tính thời lượng dùng máy, áp hạn mức | **Tối đa 90 ngày** (tự xóa) | Phụ huynh & chính bé (NT5) |
 | `events.subject` | Server (`events`) | Tên file `.exe` hoặc tên miền cấp hai (NT2) | **Tối đa 90 ngày** (tự xóa) | Phụ huynh & chính bé (NT5) |
 | `requests.kind`, `subject`, `reason` | Server (`requests`) | Đối thoại xin thêm giờ / mở app / mở trang (NT3) | Đến khi xóa dữ liệu bé | Phụ huynh & chính bé |
-| `audit_log.actor`, `ip`, `action`, `old`, `new` | Server (`audit_log`) | Nhật ký minh bạch mọi thay đổi luật (NT5) | Chưa có hạn (giữ để minh bạch) | Phụ huynh & chính bé |
+| `audit_log.actor`, `ip`, `action`, `old`, `new` | Server (`audit_log`) | Nhật ký minh bạch mọi thay đổi (NT5), gồm luật, lệnh từ xa, sửa hồ sơ (tên, tuổi cũ và mới) và xóa dữ liệu; giá trị cũ, mới được mã hóa | Chưa có hạn (giữ để minh bạch) | Phụ huynh & chính bé |
 
 Tên trẻ và lời nhắn trong yêu cầu được mã hóa AES-256-GCM trên server.
 

@@ -2,6 +2,8 @@
 import datetime as dt
 import hashlib
 import os
+import re
+import sys
 import time
 from typing import Callable
 
@@ -14,6 +16,52 @@ def file_sha256(path: str) -> str:
     return h.hexdigest()
 
 
+_SYSTEM_USERS = {"system", "local service", "network service"}
+
+
+def _win_norm(path: str) -> str:
+    return path.replace("/", "\\").rstrip("\\").lower()
+
+
+def _under(path: str, folder: str) -> bool:
+    return bool(folder) and path.startswith(_win_norm(folder) + "\\")
+
+
+def is_protected_process(exe_path: str, username: str | None, own_dirs: tuple[str, ...] | None = None) -> bool:
+    """Tiến trình không bao giờ bị đóng ở chế độ «chỉ cho phép»: của Windows, của tài khoản hệ thống, của chính agent.
+
+    Không đọc được đường dẫn hoặc chủ tiến trình thì coi là được bảo vệ, để không đóng nhầm.
+    """
+    if not exe_path or not username:
+        return True
+    user = username.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    if user in _SYSTEM_USERS or user.startswith(("dwm-", "umfd-")):
+        return True
+    p = _win_norm(exe_path)
+    windir = os.getenv("SystemRoot", r"C:\Windows")
+    if _under(p, windir):
+        # Các thư mục con này tài khoản thường ghi được, nên không miễn trừ để tránh chép game vào đó
+        writable = ("temp", "tasks", "tracing", r"system32\tasks", r"system32\spool\drivers\color")
+        return not any(_under(p, windir + "\\" + w) for w in writable)
+    prog = (os.getenv("ProgramFiles", r"C:\Program Files"), os.getenv("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    system_dirs = [f"{d}\\{sub}" for d in prog for sub in ("Windows Defender", r"Microsoft\EdgeWebView")]
+    system_dirs.append(os.getenv("ProgramData", r"C:\ProgramData") + r"\Microsoft\Windows Defender")
+    if own_dirs is None:
+        own_dirs = (sys.prefix, sys.base_prefix, os.path.dirname(sys.executable))
+    return any(_under(p, d) for d in (*system_dirs, *own_dirs))
+
+
+def _username(proc) -> str | None:
+    try:
+        return proc.username()
+    except Exception:   # thiếu quyền hoặc tiến trình vừa thoát
+        return None
+
+
+def _safe_name(name: str) -> str:   # cùng quy tắc với tên gửi lên máy chủ: «Riot Client.exe» -> «Riot_Client.exe»
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:60]
+
+
 class AppController:
     def __init__(
         self,
@@ -23,6 +71,7 @@ class AppController:
         self._hash_cache: dict[tuple[str, int, int], str] = {}
         self._mono = monotonic_fn
         self._active_apps: dict[str, dict] = {}
+        self._unlisted_seen: dict[str, float] = {}
         self.group_used_sec: dict[str, float] = {
             str(k): max(0.0, float(v)) for k, v in (initial_group_sec or {}).items()
         }
@@ -49,6 +98,16 @@ class AppController:
         except OSError:
             return ""
 
+    def _should_report(self, app: dict, reason: str, now_m: float) -> bool:
+        """Ứng dụng ngoài danh sách có thể tự mở lại liên tục: mỗi tên chỉ báo một lần trong 60 giây."""
+        if reason != "not_allowed":
+            return True
+        key = app["exe"].lower()
+        if now_m - self._unlisted_seen.get(key, float("-inf")) < 60:
+            return False
+        self._unlisted_seen[key] = now_m
+        return True
+
     @staticmethod
     def slot_allowed(policy: dict, now_local: dt.datetime) -> bool:
         matrix = policy.get("schedule_matrix")
@@ -69,7 +128,7 @@ class AppController:
                     return a
         pname = proc_name.lower()
         for a in apps:
-            if a.get("exe", "").lower() == pname:
+            if a.get("exe", "").lower() in (pname, _safe_name(pname)):
                 return a
         return None
 
@@ -84,12 +143,15 @@ class AppController:
         group_used_min: dict[str, int] | None = None,
         now_local: dt.datetime | None = None,
         daily_exhausted: bool = False,
+        protected_fn: Callable[[], bool] = lambda: True,
     ) -> tuple[bool, str, dict | None]:
         """Trả về (allowed, reason_code, matched_app)."""
         now_local = now_local or dt.datetime.now()
         h = exe_hash or self.get_exe_hash(exe_path)
         app = self.match_app(policy, proc_name, h)
         if not app:
+            if policy.get("app_mode") == "allowlist" and not protected_fn():
+                return False, "not_allowed", {"name": proc_name, "exe": _safe_name(proc_name), "group": "other"}
             return True, "", None
         if locked:
             return False, "locked", app
@@ -196,13 +258,14 @@ class AppController:
                     policy, name, exe_path=exe_path, locked=locked,
                     used_today_min=used_today_min, group_used_min=eff_group_min,
                     now_local=now_local, daily_exhausted=daily_exhausted,
+                    protected_fn=lambda: is_protected_process(exe_path, pinfo.get("username")),
                 )
                 if app:
                     if not allowed:
                         if term := pinfo.get("terminate"):
                             term()
                         blocked.append((app["exe"], reason))
-                        if on_block:
+                        if on_block and self._should_report(app, reason, now_m):
                             on_block(app, reason)
                     else:
                         active_now[app["exe"].lower()] = app
@@ -217,12 +280,14 @@ class AppController:
                         policy, name, exe_path=exe_path, locked=locked,
                         used_today_min=used_today_min, group_used_min=eff_group_min,
                         now_local=now_local, daily_exhausted=daily_exhausted,
+                        # Chỉ áp trên Windows: ở hệ điều hành khác không nhận ra được tiến trình hệ thống
+                        protected_fn=lambda: sys.platform != "win32" or is_protected_process(exe_path, _username(proc)),
                     )
                     if app:
                         if not allowed:
                             proc.terminate()
                             blocked.append((app["exe"], reason))
-                            if on_block:
+                            if on_block and self._should_report(app, reason, now_m):
                                 on_block(app, reason)
                         else:
                             active_now[app["exe"].lower()] = app

@@ -1,6 +1,7 @@
 """Giao diện khay hệ thống & màn hình minh bạch cho trẻ (NT1, NT3, NT4, NT5)."""
 import argparse
 import ctypes
+import datetime as dt
 import ntpath
 import os
 from pathlib import Path
@@ -117,6 +118,7 @@ def explain_block_reason(kind: str, detail: str, owner_note: str = "Do phụ huy
     """Giải thích dễ hiểu cho học sinh lý do bị chặn và ai đặt luật (NT4)."""
     d = (detail or "").strip()
     reason_map = {
+        "not_allowed": "Máy đang ở chế độ chỉ cho phép ứng dụng trong danh sách, và ứng dụng này chưa có trong đó.",
         "disabled": "Ứng dụng này hiện đang bị tắt trong danh sách quản lý.",
         "schedule_closed": "Hiện đang ngoài khung giờ được phép dùng máy theo lịch tuần.",
         "daily_limit": "Em đã dùng hết thời gian cho phép hôm nay.",
@@ -151,7 +153,7 @@ def format_requests_text(items: list[dict], offline: bool = False) -> str:
     lines = []
     for it in items:
         st = status_map.get(it.get("status", ""), str(it.get("status", "")).upper())
-        ts = str(it.get("created_at", ""))[:16].replace("T", " ")
+        ts = _local_time(it.get("created_at"))
         kind = it.get("kind", "")
         if kind == "more_time":
             label = f"Xin thêm {it.get('minutes', 0)} phút"
@@ -183,6 +185,81 @@ def format_lock_screen_copy(lock_reason: str, used_min: int, daily_limit_min: in
     )
 
 
+GROUP_STYLE = {   # nhóm -> (tên hiển thị, màu, hình vẽ)
+    "study": ("Học tập", "#0f766e", "book"), "fun": ("Giải trí", "#d97706", "play"),
+    "game": ("Trò chơi", "#7c3aed", "pad"), "other": ("Khác", "#64748b", "box"),
+}
+
+
+def report_picture(rep: dict) -> dict:
+    """Số liệu cho hình minh họa «Hôm nay em đã dùng gì»: khuôn mặt, câu nói đơn giản và cột từng nhóm."""
+    used, lim = max(0, int(rep.get("used_today") or 0)), max(0, int(rep.get("daily_limit_min") or 0))
+    pct = min(100, round(used * 100 / lim)) if lim else 0
+    if not lim:
+        mood, text = "happy", f"Hôm nay em đã dùng máy {used} phút."
+    elif used >= lim:
+        mood, text = "sleepy", f"Em đã dùng hết {lim} phút hôm nay. Mình nghỉ thôi nào!"
+    elif pct >= 80:
+        mood, text = "calm", f"Em đã dùng {used} phút. Sắp hết giờ rồi, còn {lim - used} phút."
+    else:
+        mood, text = "happy", f"Em đã dùng {used} phút. Em còn {lim - used} phút."
+    mins = {g: max(0, int(v or 0)) for g, v in (rep.get("group_today") or {}).items()}
+    top = max([*mins.values(), 1])
+    bars = [
+        {"label": lab, "color": col, "icon": ico, "min": mins.get(g, 0), "frac": mins.get(g, 0) / top}
+        for g, (lab, col, ico) in GROUP_STYLE.items() if g != "other" or mins.get(g)
+    ]
+    return {"mood": mood, "text": text, "pct": pct, "bars": bars}
+
+
+def draw_report_picture(cv: tk.Canvas, rep: dict):
+    """Vẽ bằng hình cơ bản của Tk nên không phụ thuộc phông biểu tượng trên máy của trẻ."""
+    pic = report_picture(rep)
+    cv.delete("all")
+    ring = {"happy": "#0f766e", "calm": "#d97706", "sleepy": "#b91c1c"}[pic["mood"]]
+    # Vòng tròn: phần thời gian đã dùng; khuôn mặt ở giữa
+    cv.create_oval(16, 16, 124, 124, outline="#dbe4e1", width=12)
+    if pic["pct"] >= 100:
+        cv.create_oval(16, 16, 124, 124, outline=ring, width=12)
+    elif pic["pct"] > 0:
+        cv.create_arc(16, 16, 124, 124, start=90, extent=-3.6 * pic["pct"], style="arc", outline=ring, width=12)
+    cv.create_oval(36, 36, 104, 104, fill="#fde68a", outline="")
+    for x in (57, 83):
+        if pic["mood"] == "sleepy":
+            cv.create_line(x - 6, 63, x + 6, 63, width=3, fill="#1f2937")
+        else:
+            cv.create_oval(x - 4, 57, x + 4, 67, fill="#1f2937", outline="")
+    if pic["mood"] == "happy":
+        cv.create_arc(52, 60, 88, 92, start=200, extent=140, style="arc", width=3, outline="#1f2937")
+    else:
+        cv.create_line(60, 84, 80, 84, width=3, fill="#1f2937")
+    cv.create_text(144, 8, anchor="nw", width=360, text=pic["text"], font=("Segoe UI", 11, "bold"), fill="#1f2937")
+    for i, b in enumerate(pic["bars"]):
+        y = 50 + i * 24
+        _draw_group_icon(cv, b["icon"], 144, y, b["color"])
+        cv.create_text(170, y + 8, anchor="w", text=b["label"], font=("Segoe UI", 9), fill="#1f2937")
+        cv.create_rectangle(235, y + 2, 425, y + 15, fill="#eef3f1", outline="")
+        if b["min"]:
+            cv.create_rectangle(235, y + 2, 235 + max(4, int(190 * b["frac"])), y + 15, fill=b["color"], outline="")
+        cv.create_text(433, y + 8, anchor="w", text=f"{b['min']} phút", font=("Segoe UI", 9, "bold"), fill="#1f2937")
+
+
+def _draw_group_icon(cv: tk.Canvas, icon: str, x: int, y: int, color: str):
+    if icon == "book":
+        cv.create_polygon(x, y + 2, x + 8, y + 4, x + 8, y + 16, x, y + 14, fill=color)
+        cv.create_polygon(x + 18, y + 2, x + 10, y + 4, x + 10, y + 16, x + 18, y + 14, fill=color)
+    elif icon == "play":
+        cv.create_oval(x, y, x + 17, y + 17, fill=color, outline="")
+        cv.create_polygon(x + 6, y + 4, x + 6, y + 13, x + 14, y + 8.5, fill="white")
+    elif icon == "pad":
+        cv.create_oval(x, y + 3, x + 18, y + 15, fill=color, outline="")
+        cv.create_line(x + 3, y + 9, x + 8, y + 9, fill="white", width=2)
+        cv.create_line(x + 5.5, y + 6, x + 5.5, y + 12, fill="white", width=2)
+        cv.create_oval(x + 11, y + 7, x + 15, y + 11, fill="white", outline="")
+    else:
+        cv.create_rectangle(x + 1, y + 2, x + 16, y + 15, fill=color, outline="")
+
+
 def format_report_text(rep: dict) -> str:
     lines = []
     if rep.get("offline"):
@@ -210,6 +287,14 @@ def format_report_text(rep: dict) -> str:
     return "\n".join(lines)
 
 
+def _local_time(ts) -> str:
+    """Máy chủ gửi giờ UTC, trẻ cần thấy giờ trên máy mình."""
+    try:
+        return dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return str(ts or "")[:16].replace("T", " ")
+
+
 def format_audit_text(items: list[dict], offline: bool = False) -> str:
     if offline:
         return "Không tải được nhật ký thay đổi luật vì máy đang ngoại tuyến."
@@ -217,7 +302,7 @@ def format_audit_text(items: list[dict], offline: bool = False) -> str:
         return "Chưa có nhật ký thay đổi luật nào."
     lines = []
     for it in items:
-        ts = str(it.get("ts", ""))[:16].replace("T", " ")
+        ts = _local_time(it.get("ts"))
         action = it.get("label") or it.get("action", "")
         changed = ", ".join(it.get("changed") or [])
         suffix = f" ({changed})" if changed else ""
@@ -362,6 +447,8 @@ class TrayApp:
         tk.Label(bar_box, textvariable=self._quota_bar_label_var, anchor="w", font=("Segoe UI", 9, "bold")).pack(fill="x")
         ttk.Progressbar(bar_box, variable=self._quota_pct_var, maximum=100.0).pack(fill="x", pady=(2, 0))
         tk.Button(tab_report, text="Làm mới báo cáo", command=self.refresh_report, padx=8).pack(anchor="e", padx=10, pady=4)
+        self.report_canvas = tk.Canvas(tab_report, height=150, highlightthickness=0, bg="white")
+        self.report_canvas.pack(fill="x", padx=10, pady=(0, 6))
         self.report_text = tk.Text(tab_report, wrap="word", state="disabled", font=("Segoe UI", 9))
         self.report_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -917,7 +1004,9 @@ class TrayApp:
         try:
             r = self._ipc_get("/report")
             if r.status_code == 200:
-                self._set_text(self.report_text, format_report_text(r.json()))
+                rep = r.json()
+                draw_report_picture(self.report_canvas, rep)
+                self._set_text(self.report_text, format_report_text(rep))
             else:
                 self._set_text(self.report_text, f"Không tải được báo cáo (mã {r.status_code}).")
         except Exception as e:

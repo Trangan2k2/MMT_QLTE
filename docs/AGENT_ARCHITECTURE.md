@@ -123,6 +123,7 @@ Trong một tiến trình `AgentRunner`, có **4 nhóm luồng chạy song song*
 ### 3.3. Kiểm soát tiến trình & Đếm thời lượng ứng dụng (`agent/app_controller.py`)
 - **Nhận diện chống đổi tên file**: Hàm `match_app()` ưu tiên đối chiếu mã băm **SHA-256** trước, tên `.exe` sau. Mã băm được lưu cache trong RAM theo khóa `(exe_path, st_mtime_ns, st_size)` nên mỗi file thực thi chỉ đọc ổ đĩa đúng 1 lần.
 - **Kiểm tra đa điều kiện (`check_process`)**: Từ chối và `proc.terminate()` nếu máy đang `locked`, ứng dụng `enabled=False`, ngoài ô cho phép của ma trận lịch tuần `7×48`, vượt hạn mức tổng ngày, ngoài khung giờ nhóm (`study`/`fun`/`game`), hoặc vượt hạn mức phút của nhóm.
+- **Chế độ chỉ cho phép (`app_mode = "allowlist"`)**: đóng ứng dụng không có trong danh sách (lý do `not_allowed`), trên Windows. `is_protected_process()` miễn trừ thư mục Windows, tài khoản hệ thống, chính agent và tiến trình không đọc được đường dẫn hoặc chủ sở hữu.
 - **Gộp phiên đa tiến trình (`_active_apps`)**: Các ứng dụng hiện đại (Chrome, Discord, Game Launcher) sinh nhiều PID cùng tên `.exe`; `AppController` gom tất cả PID đang chạy theo khóa `exe.lower()`, chỉ cộng `delta` một lần mỗi chu kỳ quét, cắt lát sự kiện `app_stop` mỗi `60 giây` và xả phần dư (`force=True`) khi tắt ứng dụng hoặc dừng Agent.
 
 ### 3.4. Pipeline Lọc DNS Nhị phân & Tích hợp Mạng Windows (`dns_proxy.py`, `win_dns.py`, `windows_dns.ps1`)

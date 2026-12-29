@@ -112,6 +112,7 @@ Tắt server và agent đang chạy (`Ctrl+C`), sau đó xóa CSDL cục bộ c�
 - **Thêm ứng dụng cần quản lý**: vào tab **«Ứng dụng & Khung giờ»**, bấm chọn file **`.exe`** (hệ thống tự tính mã **SHA-256** ngay trên trình duyệt, không upload file lên server) rồi lưu.
 - **Kiểm tra điều khiển realtime (`< 1s`)**: vào tab **«Điều khiển từ xa»**, bấm **«Khóa máy ngay»** → cửa sổ *Máy của em* đổi ngay sang **`ĐANG KHÓA MÁY`**; bấm **«Mở khóa»** để mở lại.
 - **Kiểm tra đối thoại 2 chiều**: trên cửa sổ *Máy của em*, bấm **«Xin thêm giờ»** → trên Dashboard phụ huynh sẽ hiện thông báo nổi, vào tab **«Yêu cầu»** bấm **«Duyệt»**.
+- **Chỉ cho phép ứng dụng trong danh sách**: cũng ở tab này, bấm bật chế độ thì agent đóng mọi ứng dụng của trẻ chưa có trong danh sách. Chương trình của Windows, tiến trình hệ thống và Người Bạn Đồng Hành luôn được chạy. Hãy thêm trình duyệt và ứng dụng học tập trước khi bật.
 - **Xem dữ liệu sử dụng thật**: mở tab **«Báo cáo»** (hoặc tab *«Báo cáo của em»* trên Tray UI) — dữ liệu sẽ tự tăng lên sau mỗi kỳ gửi sự kiện của Agent (cắt lát mỗi 60s hoặc khi tắt ứng dụng/đóng Agent).
 
 ---
@@ -322,7 +323,7 @@ Bộ test tự động cô lập hoàn toàn CSDL và khóa ký vào thư mục 
 python -m pytest -v tests
 ```
 
-Kết quả mong đợi: **211/211 PASSED trên Linux** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
+Kết quả mong đợi: **227/227 PASSED trên Linux** (cần `node` để chạy test SHA-256 bằng JavaScript; bao gồm chống tua đồng hồ, biểu tượng khay, TLS ghim CA, mã hóa dữ liệu, vai trò admin, bộ 60 tên miền, DNS Proxy nhị phân, `custom_block`/NT6, AppController đa tiến trình & SHA-256, ScreenTime chống chỉnh giờ, trình khởi chạy tự động `agent.start`, IPC Tray 3 tab, WebSocket realtime, thông báo live phụ huynh khi ghép đôi/yêu cầu/bất thường, Windows DNS/Service `OGKService`, công cụ SHA-256 GUI/CLI, cấu hình Docker Compose/Caddy, chống IDOR/CSRF/Brute-force và xuất CSV an toàn).
 
 ---
 
@@ -379,5 +380,6 @@ Kết quả mong đợi: **211/211 PASSED trên Linux** (cần `node` để ch�
 - `docs/ARCHITECTURE.md`: Kiến trúc tổng thể Server–Agent, luồng dữ liệu và sổ theo dõi nợ kỹ thuật.
 - `docs/AGENT_ARCHITECTURE.md`: Kiến trúc chuyên sâu riêng cho Endpoint Agent trên máy của trẻ (đa luồng, IPC, DNS nhị phân IPv4/IPv6, đếm giờ, lưu trữ `agent.db` và tích hợp Windows).
 - `docs/THREATMODEL.md`: Phân tích mối đe dọa STRIDE & checklist OWASP ASVS.
-- `docs/BaoCao.docx`, `docs/BaoCaoKyThuatMang.pdf`: báo cáo chính và phụ lục kỹ thuật M1–M6.
+- `docs/BaoCao_DayDu.pdf` (`.docx`): **báo cáo đầy đủ, bản chính thức**, gồm báo cáo chính, kiểm thử, kỹ thuật mạng M1–M6 và các phụ lục.
+- `docs/BaoCao.docx`, `docs/BaoCaoKyThuatMang.pdf`: hai phần tách từ bản đầy đủ theo tên tệp đề yêu cầu (báo cáo chính; kiểm thử và M1–M6).
 - `docs/PRIVACY.md`: Chính sách tối thiểu hóa dữ liệu (lưu tối đa 90 ngày) & bản giải thích dành cho trẻ em.

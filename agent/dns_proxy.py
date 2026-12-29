@@ -412,9 +412,14 @@ class DNSProxyServer:
         return None
 
     def start(self):
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.bind((self.listen_host, self.listen_port))
-        self._sock.settimeout(0.5)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind((self.listen_host, self.listen_port))
+        except OSError:
+            s.close()   # cổng đang bận: không giữ socket hỏng, để bound_port và lần thử sau vẫn chạy được
+            raise
+        s.settimeout(0.5)
+        self._sock = s
         self._stop.clear()
         self._thread = threading.Thread(target=self._serve_sock, args=(self._sock,), daemon=True)
         self._thread.start()

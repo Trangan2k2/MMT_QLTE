@@ -36,6 +36,7 @@ Các lần dùng AI trước 26/12/2026 do nhóm kê khai lại, đối chiếu 
 | 28/12/2026 | Claude; edge-tts (giọng đọc AI) | Biên tập video demo và lồng tiếng | Video demo đã biên tập, có chữ trên hình và giọng đọc AI tiếng Việt | Dùng giọng lồng tiếng miễn phí và Claude để ghép thành video hoàn chỉnh | *(nhóm điền)* |
 | 28/12/2026 | Claude (Opus 5.6) | Soạn phần khai báo sử dụng AI | Nội dung AI_USAGE.md và nhật ký này | Dựa trên lịch sử commit của GitHub và các session làm việc với Agent trên Visual Studio Code | *(nhóm điền)* |
 | 28/12/2026 | Claude (Opus 5.6) | Chạy bổ sung trên máy ảo Windows 11 và gộp hai báo cáo thành một tệp | Ảnh HTTPS và ghim CA, gói tin TLS, pytest 211 ca, thử Safe Mode và tài khoản Windows khác; tệp BaoCao_DayDu | Ảnh H_*.png, F7, F9 trong docs/BaoCao; https_tls.pcapng trong docs/BaoCao/so_lieu | *(nhóm điền)* |
+| 29/12/2026 | Claude (Opus 5.6) | Hoàn thiện bốn mục bắt buộc còn một phần | Chế độ chỉ cho phép ứng dụng trong danh sách, hình minh họa cho trẻ, giá trị cũ và mới trong nhật ký, token 15 phút cho trang `/kid`; 16 kiểm thử mới; cập nhật ba báo cáo và tài liệu | 227/227 kiểm thử trên Linux; trên máy ảo Windows 11: 221 đạt, 6 bỏ qua; thử đóng ứng dụng thật, ảnh `I_*.png` trong docs/BaoCao | *(nhóm điền)* |
 
 ## AI làm sai và cách phát hiện
 

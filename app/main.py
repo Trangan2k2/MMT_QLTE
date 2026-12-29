@@ -105,7 +105,7 @@ def default_policy(age):
             "groups": {"study": {"name": "Học tập", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 0},
                        "fun": {"name": "Giải trí", "days": "1111111", "start": "06:00", "end": "21:00", "limit_min": 60},
                        "game": {"name": "Game", "days": "0000011", "start": "19:00", "end": "20:00", "limit_min": 60}},
-            "apps": [],
+            "apps": [], "app_mode": "blocklist",   # allowlist: chỉ chạy ứng dụng có trong danh sách
             "web": {"education": "allow", "entertainment": "limit",
                     "social": "block" if age < 12 else "limit", "games": "limit",
                     "inappropriate": "block", "unclassified": "limit" if age < 10 else "allow"},
@@ -130,15 +130,54 @@ def issue(db, child, body, actor, ipaddr, action="policy_update"):
     db.add(Policy(child_id=child.id, version=v, body=text, sig=sig, created_at=now()))
     audit(db, ipaddr, actor, action, f"child:{child.id}", old.body if old else None, text)
 
+def _short(v) -> str:
+    if isinstance(v, bool): return "bật" if v else "tắt"
+    return str(v) if v not in (None, "") else "trống"
+
+FIELD_VI = {"weekday_limit_min": "Giới hạn ngày thường (phút)", "weekend_limit_min": "Giới hạn cuối tuần (phút)",
+            "daily_limit_min": "Giới hạn mỗi ngày (phút)", "eye_rest": "Nhắc nghỉ mắt", "safesearch": "SafeSearch",
+            "exempt": "Trang luôn cho phép", "custom_block": "Trang chặn thủ công", "owner_note": "Ghi chú", "name": "Tên", "age": "Tuổi"}
+GROUP_VI = {"days": "ngày (T2–CN)", "start": "từ", "end": "đến", "limit_min": "số phút", "name": "tên"}
+WEB_VI = {"block": "chặn", "limit": "hạn chế", "allow": "cho phép"}
+MODE_VI = {"blocklist": "chặn theo danh sách", "allowlist": "chỉ cho phép ứng dụng trong danh sách"}
+
+def _field_changes(k, a, b) -> list[str]:
+    """Mô tả một mục luật đã đổi bằng tiếng Việt, kèm giá trị cũ và mới."""
+    if k == "schedule_matrix":
+        n = sum(x != y for r1, r2 in zip(a or [], b or []) for x, y in zip(r1, r2))
+        return [f"Lịch tuần: đổi {n} ô 30 phút"]
+    if k == "app_mode": return [f"Chế độ ứng dụng: {MODE_VI.get(a or 'blocklist', a)} → {MODE_VI.get(b, b)}"]
+    if k == "web":
+        names = dict(WEB_CATS)
+        return [f"{names.get(c, c)}: {WEB_VI.get((a or {}).get(c), 'trống')} → {WEB_VI.get(v, v)}" for c, v in b.items() if (a or {}).get(c) != v]
+    if k == "groups":
+        return [f"Nhóm {g.get('name', gid)}, {GROUP_VI.get(f, f)}: {_short((a or {}).get(gid, {}).get(f))} → {_short(v)}"
+                for gid, g in b.items() for f, v in g.items() if (a or {}).get(gid, {}).get(f) != v]
+    if k == "apps":
+        o, n = {x["exe"]: x for x in a or []}, {x["exe"]: x for x in b}
+        out = [f"Thêm ứng dụng {x}" for x in n if x not in o] + [f"Xóa ứng dụng {x}" for x in o if x not in n]
+        for x in n:
+            if x in o and o[x] != n[x]:
+                if o[x].get("enabled") != n[x].get("enabled"):
+                    st = lambda e: "cho phép" if e.get("enabled") else "chặn"
+                    out.append(f"{x}: {st(o[x])} → {st(n[x])}")
+                else: out.append(f"Sửa ứng dụng {x}")
+        return out
+    if isinstance(b, list):
+        o = a or []; lab = FIELD_VI.get(k, k)
+        return [f"{lab}: thêm {x}" for x in b if x not in o] + [f"{lab}: bỏ {x}" for x in o if x not in b]
+    return [f"{FIELD_VI.get(k, k)}: {_short(a)} → {_short(b)}"]
+
 def changes(old, new):
     if not old: return ["tạo mới"]
     try:
         o, n = json.loads(old), json.loads(new)
         if isinstance(o, dict) and isinstance(n, dict):
-            return [k for k in n if k not in ("version", "issued_at") and o.get(k) != n[k]]
+            skip = {"version", "issued_at", "child_id"} | ({"daily_limit_min"} if "weekday_limit_min" in n else set())
+            return [t for k in n if k not in skip and o.get(k) != n[k] for t in _field_changes(k, o.get(k), n[k])]
     except (ValueError, TypeError):
         pass
-    return [f"{old} -> {new}"] if new else [str(old)]
+    return [f"{old} → {new}"] if new else [str(old)]
 
 ACTION_VI = {
     "create_child": "Tạo hồ sơ", "policy_update": "Đổi luật", "profile_update": "Sửa hồ sơ", "data_wiped": "Xóa dữ liệu hoạt động",
@@ -207,13 +246,14 @@ def groups_view(pol, st):
                        w=(mins(g["end"]) - mins(g["start"])) / 14.4 if on_today else 0))
     return gs, (local.hour * 60 + local.minute) / 14.4
 
-def make_device(db, request, code, name, fp, short_lived=True):
+ACCESS_TTL = dt.timedelta(minutes=15)   # hạn của access token, dùng chung cho agent và trang /kid
+
+def make_device(db, request, code, name, fp):
     ec = db.get(EnrollCode, sha(code.strip().upper()))
     if not ec or ec.used or ec.expires < now(): raise HTTPException(400, "Mã không hợp lệ hoặc đã hết hạn")
     ec.used = True; tok = secrets.token_urlsafe(32); rtok = secrets.token_urlsafe(32)
-    exp = now() + dt.timedelta(minutes=15) if short_lived else None
     d = Device(child_id=ec.child_id, name=name, token_hash=sha(tok), refresh_hash=sha(rtok),
-               token_expires=exp, fp_hash=sha(fp)); db.add(d); db.flush()
+               token_expires=now() + ACCESS_TTL, fp_hash=sha(fp)); db.add(d); db.flush()
     audit(db, ip(request), f"device:{d.id}", "device_enrolled", f"child:{ec.child_id}"); db.commit()
     return d, tok, rtok
 
@@ -521,6 +561,10 @@ def report_csv(cid: int, p=Depends(parent_of), db=Depends(get_db)):
     return PlainTextResponse(buf.getvalue(), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": f'attachment; filename="report_child_{c.id}.csv"'})
 
+@app.post("/children/{cid}/apps/mode")
+async def app_mode(cid: int, request: Request, mode: Literal["blocklist", "allowlist"] = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
+    return await mutate(db, p, request, cid, "apps", lambda b: b.update(app_mode=mode))
+
 @app.post("/children/{cid}/apps/toggle")
 async def app_toggle(cid: int, request: Request, exe: str = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     def fn(b):
@@ -600,8 +644,11 @@ async def device_revoke(cid: int, did: int, request: Request, p=Depends(parent_o
 
 @app.post("/children/{cid}/profile")
 def set_profile(cid: int, request: Request, name: str = Form(...), age: int = Form(...), p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
-    c = own_child(db, p, cid); c.name, c.age = name.strip()[:40] or c.name, min(max(age, 3), 17)
-    audit(db, ip(request), f"parent:{p.id}", "profile_update", f"child:{cid}"); db.commit()
+    c = own_child(db, p, cid)
+    old = json.dumps({"name": c.name, "age": c.age}, ensure_ascii=False)
+    c.name, c.age = name.strip()[:40] or c.name, min(max(age, 3), 17)
+    audit(db, ip(request), f"parent:{p.id}", "profile_update", f"child:{cid}", old,
+          json.dumps({"name": c.name, "age": c.age}, ensure_ascii=False)); db.commit()
     return RedirectResponse(f"/children/{cid}?tab=profile", 303)
 
 @app.post("/children/{cid}/enroll")
@@ -614,14 +661,22 @@ def make_code(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verif
 @app.post("/children/{cid}/wipe")
 async def wipe(cid: int, request: Request, p=Depends(parent_of), ok=Depends(verify_csrf), db=Depends(get_db)):
     own_child(db, p, cid); sent = []
+    n_ev, n_req = (db.scalar(select(func.count()).select_from(m).where(m.child_id == cid)) for m in (Ev, Req))
     db.execute(delete(Ev).where(Ev.child_id == cid)); db.execute(delete(Req).where(Req.child_id == cid))
     for d in db.scalars(select(Device).where(Device.child_id == cid)):
         cmd = Command(device_id=d.id, type="wipe_local", created_at=now()); db.add(cmd); db.flush()
         sent.append((d.id, cmd))
-    audit(db, ip(request), f"parent:{p.id}", "data_wiped", f"child:{cid}"); db.commit()
+    audit(db, ip(request), f"parent:{p.id}", "data_wiped", f"child:{cid}",
+          f"{n_ev} sự kiện, {n_req} yêu cầu", "0 sự kiện, 0 yêu cầu"); db.commit()
     for did, cmd in sent:
         await push_device_ws(did, {"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
     return RedirectResponse(f"/children/{cid}?tab=profile", 303)
+
+def command_view(db, did, ctype) -> str:
+    """Trạng thái mà lệnh sẽ thay đổi, ghi trước và sau khi gửi lệnh vào nhật ký."""
+    if ctype in ("add_time", "sub_time"): return f"giờ cộng thêm hôm nay {extra_today(db, did):+d} phút"
+    if ctype in ("pause", "resume"): return f"tạm nghỉ còn {pause_left_min(db, did)} phút"
+    return "đang khóa từ xa" if lock_state(db, did) else "không khóa từ xa"
 
 @app.post("/children/{cid}/command")
 async def command(cid: int, request: Request, type: Literal["lock", "unlock", "add_time", "sub_time", "pause", "resume"] = Form(...),
@@ -629,8 +684,9 @@ async def command(cid: int, request: Request, type: Literal["lock", "unlock", "a
     own_child(db, p, cid); sent = []
     eff_min = min(max(minutes, 1), 240) if type in ("add_time", "sub_time") else PAUSE_MIN if type == "pause" else 0
     for d in db.scalars(select(Device).where(Device.child_id == cid, Device.revoked == False)):  # noqa: E712
+        old = command_view(db, d.id, type)
         cmd = Command(device_id=d.id, type=type, minutes=eff_min, created_at=now()); db.add(cmd); db.flush()
-        audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}"); sent.append((d.id, cmd))
+        audit(db, ip(request), f"parent:{p.id}", f"command_{type}", f"child:{cid}", f"{d.name}: {old}", command_view(db, d.id, type)); sent.append((d.id, cmd))
     db.commit()
     for did, cmd in sent:
         await push_device_ws(did, {"cmd_id": cmd.id, "type": cmd.type, "minutes": cmd.minutes})
@@ -643,12 +699,16 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
     if not r: raise HTTPException(404)
     c = own_child(db, p, r.child_id)
     dom = clean_domain(r.subject) if decision == "approve" and r.kind == "unblock_domain" and r.subject else ""
+    before = {"pending": "đang chờ", "approved": "đã duyệt", "denied": "đã từ chối"}[r.status]
     if r.status == "pending":
         new_cmd = None; policy_changed = False
         r.status, r.answered_at = ("approved" if decision == "approve" else "denied"), now()
+        extra_note = ""
         if decision == "approve" and r.kind == "more_time":
+            extra0 = extra_today(db, r.device_id)
             new_cmd = Command(device_id=r.device_id, type="add_time", minutes=r.minutes or 15, created_at=now())
             db.add(new_cmd); db.flush()
+            extra_note = f", giờ cộng thêm hôm nay {extra0:+d} → {extra_today(db, r.device_id):+d} phút"
         if decision == "approve" and r.kind == "unlock":   # cộng giờ không mở được máy do phụ huynh khóa hoặc ngoài khung giờ
             new_cmd = Command(device_id=r.device_id, type="unlock", minutes=0, created_at=now())
             db.add(new_cmd); db.flush()
@@ -656,6 +716,8 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
             body = json.loads(latest(db, c.id).body)
             for a in body["apps"]:
                 if a["exe"].lower() == r.subject.lower(): a["enabled"] = True
+            if body.get("app_mode") == "allowlist" and EXE.match(r.subject) and not any(a["exe"].lower() == r.subject.lower() for a in body["apps"]):
+                body["apps"].append(dict(name=r.subject[:40], exe=r.subject, sha256="", group="study", enabled=True))
             issue(db, c, body, f"parent:{p.id}", ip(request), "policy_update"); policy_changed = True
         if dom:
             body = json.loads(latest(db, c.id).body)
@@ -668,7 +730,8 @@ async def answer(rid: int, request: Request, decision: Literal["approve", "deny"
             subj = re.sub(r"[^A-Za-z0-9._-]+", "_", r.subject or r.kind)[:100]
             db.add(Ev(event_id="ov_" + secrets.token_hex(8), ts=now().isoformat(), device_id=r.device_id,
                       child_id=c.id, type="override_granted", subject=subj, duration_sec=0, policy_id=pol_ver))
-        audit(db, ip(request), f"parent:{p.id}", f"request_{r.status}", f"child:{c.id}"); db.commit()
+        audit(db, ip(request), f"parent:{p.id}", f"request_{r.status}", f"child:{c.id}",
+              before, ("đã duyệt" if r.status == "approved" else "đã từ chối") + extra_note); db.commit()
         if new_cmd:
             await push_device_ws(r.device_id, {"cmd_id": new_cmd.id, "type": new_cmd.type, "minutes": new_cmd.minutes})
         if policy_changed:
@@ -680,7 +743,7 @@ def dev_auth(authorization: str = Header(""), db=Depends(get_db)):
     tok = authorization.removeprefix("Bearer ").strip()
     d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
     if not d or d.revoked: raise HTTPException(401, "Thiết bị chưa được xác thực")
-    if d.token_expires and d.token_expires < now(): raise HTTPException(401, "Access token đã hết hạn")
+    if not d.token_expires or d.token_expires < now(): raise HTTPException(401, "Access token đã hết hạn")
     return d
 
 class EnrollIn(BaseModel):
@@ -706,7 +769,7 @@ class ReqIn(BaseModel):
 @app.post("/api/device/enroll")
 def enroll(request: Request, b: EnrollIn, db=Depends(get_db)):
     rate("enroll:" + ip(request), 10, 600)
-    d, tok, rtok = make_device(db, request, b.code, b.name, b.fingerprint, short_lived=True)
+    d, tok, rtok = make_device(db, request, b.code, b.name, b.fingerprint)
     return {"device_id": d.id, "token": tok, "refresh_token": rtok, "expires_in": 900,
             "pubkey": PUB, "child_name": db.get(Child, d.child_id).name}
 
@@ -723,7 +786,7 @@ def refresh_token(b: RefreshIn, db=Depends(get_db)):
     for k in [k for k, g in _refresh_grace.items() if g[1] <= now()]: _refresh_grace.pop(k, None)
     if d.refresh_hash == h: _refresh_grace[h] = (d.id, now() + dt.timedelta(minutes=2))   # token dùng lại thì không gia hạn nữa
     tok, rtok = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    d.token_hash, d.refresh_hash, d.token_expires = sha(tok), sha(rtok), now() + dt.timedelta(minutes=15)
+    d.token_hash, d.refresh_hash, d.token_expires = sha(tok), sha(rtok), now() + ACCESS_TTL
     db.commit()
     return {"token": tok, "refresh_token": rtok, "expires_in": 900}
 
@@ -850,7 +913,7 @@ async def ws_device(ws: WebSocket):
     with SessionLocal() as db:
         tok = ws.headers.get("authorization", "").removeprefix("Bearer ").strip()
         d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
-        if not d or d.revoked or (d.token_expires and d.token_expires < now()):
+        if not d or d.revoked or not d.token_expires or d.token_expires < now():
             await ws.close(code=4401); return
         did = d.id
     await ws.accept(); live[did] = ws
@@ -867,11 +930,36 @@ async def ws_device(ws: WebSocket):
 
 
 # ---------- web cho bé («Máy của em») ----------
+def set_kid_cookies(response, tok, rtok):
+    opts = dict(httponly=True, samesite="lax", secure=os.getenv("OGK_SECURE") == "1")
+    response.set_cookie("ogk_kid", tok, max_age=int(ACCESS_TTL.total_seconds()), **opts)
+    response.set_cookie("ogk_kid_refresh", rtok, max_age=2592000, path="/kid", **opts)
+
+@app.middleware("http")
+async def kid_token_cookies(request: Request, call_next):
+    request.state.kid_tokens = None
+    response = await call_next(request)
+    if request.state.kid_tokens: set_kid_cookies(response, *request.state.kid_tokens)
+    return response
+
+def kid_device(request: Request, db):
+    """Thiết bị của trang /kid. Access token hết hạn sau 15 phút thì cấp token mới bằng refresh token."""
+    tok, rtok = request.cookies.get("ogk_kid"), request.cookies.get("ogk_kid_refresh")
+    d = db.scalar(select(Device).where(Device.token_hash == sha(tok), Device.revoked == False)) if tok else None  # noqa: E712
+    if d and d.token_expires and d.token_expires >= now(): return d
+    d = db.scalar(select(Device).where(Device.refresh_hash == sha(rtok), Device.revoked == False)) if rtok else None  # noqa: E712
+    if not d: return None
+    # Refresh token của web không xoay vòng: hai yêu cầu gửi cùng lúc không làm bé mất ghép đôi
+    tok = secrets.token_urlsafe(32)
+    d.token_hash, d.token_expires = sha(tok), now() + ACCESS_TTL; db.commit()
+    request.state.kid_tokens = (tok, rtok)
+    return d
+
 def kid_of(request: Request, db=Depends(get_db)):
-    tok = request.cookies.get("ogk_kid")
-    d = db.scalar(select(Device).where(Device.token_hash == sha(tok))) if tok else None
-    if not d or d.revoked: raise HTTPException(303, headers={"Location": "/kid"})
-    request.state.csrf = sha(tok + "kid-csrf")[:32]
+    d = kid_device(request, db)
+    if not d: raise HTTPException(303, headers={"Location": "/kid"})
+    # Gắn với thiết bị, không gắn với access token, để biểu mẫu đang mở vẫn gửi được sau khi token đổi
+    request.state.csrf = sha(KEY.sign(f"kid-csrf:{d.id}:{d.fp_hash}".encode()).hex())[:32]
     return d
 
 async def kid_csrf(request: Request, d=Depends(kid_of)):
@@ -911,8 +999,7 @@ def kid_rev(db, d):
 
 @app.get("/kid")
 def kid_entry(request: Request, db=Depends(get_db)):
-    tok = request.cookies.get("ogk_kid")
-    if tok and db.scalar(select(Device).where(Device.token_hash == sha(tok), Device.revoked == False)):  # noqa: E712
+    if kid_device(request, db):
         return RedirectResponse("/kid/home", 303)
     return page(request, "kid.html", mode="pair")
 
@@ -920,10 +1007,10 @@ def kid_entry(request: Request, db=Depends(get_db)):
 def kid_pair(request: Request, code: str = Form(...), name: str = Form("Máy của em"), agree: str = Form(""), db=Depends(get_db)):
     rate("kidpair:" + ip(request), 10, 600)
     if not agree: return page(request, "kid.html", 400, mode="pair", error="Em cần đọc và đồng ý trước khi ghép đôi.")
-    try: d, tok, _ = make_device(db, request, code, name.strip()[:40] or "Máy của em", request.headers.get("user-agent", "web"), short_lived=False)
+    try: d, tok, rtok = make_device(db, request, code, name.strip()[:40] or "Máy của em", request.headers.get("user-agent", "web"))
     except HTTPException as e: return page(request, "kid.html", 400, mode="pair", error=e.detail)
     r = RedirectResponse("/kid/home", 303)
-    r.set_cookie("ogk_kid", tok, httponly=True, samesite="lax", secure=os.getenv("OGK_SECURE") == "1", max_age=2592000)
+    set_kid_cookies(r, tok, rtok)
     return r
 
 @app.get("/kid/home")

@@ -1,4 +1,4 @@
-"""Mã hóa AES-256-GCM cho trường nhạy cảm trong CSDL (F5): tên trẻ và lời nhắn của trẻ."""
+"""Mã hóa AES-256-GCM cho trường nhạy cảm trong CSDL (F5): tên trẻ, lời nhắn của trẻ, giá trị cũ và mới trong nhật ký."""
 import base64
 import os
 

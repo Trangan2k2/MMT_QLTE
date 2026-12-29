@@ -106,8 +106,8 @@ class Audit(Base):
     ip: Mapped[str]
     action: Mapped[str]
     target: Mapped[str] = mapped_column(index=True)
-    old: Mapped[str | None] = mapped_column(Text)
-    new: Mapped[str | None] = mapped_column(Text)
+    old: Mapped[str | None] = mapped_column(EncryptedText)   # có thể chứa tên trẻ (sửa hồ sơ)
+    new: Mapped[str | None] = mapped_column(EncryptedText)
 
 
 def migrate():

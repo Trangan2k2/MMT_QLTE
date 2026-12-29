@@ -55,7 +55,7 @@ flowchart LR
 
 | Tệp mã nguồn | Vai trò chính |
 |---|---|
-| `app/models.py` | Định nghĩa 9 bảng SQLAlchemy (`parents`, `sessions`, `children`, `devices`, `enroll_codes`, `policies`, `events`, `requests`, `commands`, `audit_log`) trên SQLite chế độ `WAL` + `foreign_keys=ON`. |
+| `app/models.py` | Định nghĩa 10 bảng SQLAlchemy (`parents`, `sessions`, `children`, `devices`, `enroll_codes`, `policies`, `events`, `requests`, `commands`, `audit_log`) trên SQLite chế độ `WAL` + `foreign_keys=ON`. |
 | `app/main.py` | Toàn bộ logic Server: xác thực phụ huynh (`scrypt` + khóa tạm khi sai 5 lần + CSRF), chống IDOR (`own_child`), ký chính sách **Ed25519**, REST API cho Agent, kênh đẩy **WebSocket**, tác vụ nền dọn sự kiện > 90 ngày, và giao diện web mô phỏng `/kid`. |
 | `agent/config.py` | Hằng số hệ thống, danh sách tên miền miễn chặn vĩnh viễn **NT6** (`111.gov.vn`, `edu.vn`, `moet.gov.vn`...), danh sách điểm cuối **DoH** cần chặn, bảng ánh xạ **SafeSearch**, và hàm rút gọn tên miền cấp hai (`second_level_domain`). |
 | `agent/local_store.py` | Kho lưu trữ SQLite cục bộ (`agent.db`) có khóa đồng bộ đa luồng `threading.RLock`: bảng `kv` (token, khóa IPC, trạng thái thời gian dùng trong ngày `daily_state`), `policy_cache` và hàng đợi sự kiện offline `event_queue`. |

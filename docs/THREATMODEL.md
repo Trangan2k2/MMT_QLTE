@@ -20,9 +20,9 @@
 ## 2. Checklist OWASP ASVS (Mức cơ bản)
 - [x] **V2 Xác thực**: `scrypt` (N=16384, r=8, p=1), mật khẩu ≥ 10 ký tự, khóa tạm sau 5 lần sai, rate-limit.
 - [x] **V3 Quản lý phiên**: Token ngẫu nhiên 256-bit (`secrets.token_urlsafe(32)`), lưu SHA-256 hash trong DB, cookie `HttpOnly` + `SameSite=Lax`, hủy phiên khi logout.
-- [x] **V4 Kiểm soát truy cập**: `own_child()` chống IDOR ở tầng truy vấn, phân tách `parent_of` và `dev_auth` / `kid_of`, token thiết bị hết hạn 15 phút + refresh token.
+- [x] **V4 Kiểm soát truy cập**: `own_child()` chống IDOR ở tầng truy vấn, phân tách `parent_of` và `dev_auth` / `kid_of`, token thiết bị (kể cả trang `/kid`) hết hạn 15 phút + refresh token.
 - [x] **V5 Kiểm tra đầu vào**: Pydantic validation (`EventIn`, `ReqIn`), regex chống URL đầy đủ, parameterized queries của SQLAlchemy.
-- [x] **V6 Mã hóa**: Ed25519 cho toàn vẹn chính sách, SHA-256 cho token/mã ghép đôi/hash file `.exe`. AES-256-GCM cho tên trẻ, lời nhắn (server) và token (agent, khóa bọc DPAPI).
+- [x] **V6 Mã hóa**: Ed25519 cho toàn vẹn chính sách, SHA-256 cho token/mã ghép đôi/hash file `.exe`. AES-256-GCM cho tên trẻ, lời nhắn, giá trị cũ/mới trong nhật ký (server) và token (agent, khóa bọc DPAPI).
 - [x] **V9 Kênh truyền**: TLS 1.2+, agent ghim CA (`server_ca.pem`) và từ chối kết nối khi không khớp. Chế độ `http://` chỉ dùng để chạy thử trên một máy.
 - [x] **V4 Vai trò**: `parent`, `admin` (chỉ số liệu vận hành) và quyền xem của trẻ qua token thiết bị.
 - [ ] **V2 Hai yếu tố (TOTP)**: chưa làm.

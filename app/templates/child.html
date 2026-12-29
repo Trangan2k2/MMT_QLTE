@@ -65,6 +65,10 @@
 {% for s_idx in range(48) %}<td style="padding:1px"><input type="checkbox" name="s_{{ d_idx }}_{{ s_idx }}" {{ 'checked' if mat[d_idx][s_idx] == '1' }} aria-label="{{ DAYS[d_idx] }} {{ '%02d:%02d'|format(s_idx//2, (s_idx%2)*30) }}" style="width:12px;height:12px;margin:0"></td>{% endfor %}</tr>{% endfor %}
 </table></div><button class="btn" style="margin-top:.75rem">Lưu lịch tuần 7×48</button></form></div>
 <div class="card"><h2>Danh sách ứng dụng</h2>
+{% set allow_mode = pol.get("app_mode") == "allowlist" %}
+<form class="row" method="post" action="/children/{{ c.id }}/apps/mode"{% if not allow_mode %} onsubmit="return confirm('Mọi ứng dụng chưa có trong danh sách (kể cả trình duyệt) sẽ bị đóng. Bật chế độ này?')"{% endif %}><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mode" value="{{ 'blocklist' if allow_mode else 'allowlist' }}">
+ <div class="grow"><b>{{ "Chỉ cho phép ứng dụng trong danh sách" if allow_mode else "Chặn theo danh sách" }}</b><p class="mute small">{{ "Ứng dụng không có trong danh sách sẽ bị đóng. Chương trình của Windows và của Người Bạn Đồng Hành luôn được chạy." if allow_mode else "Ứng dụng không có trong danh sách vẫn chạy bình thường." }}</p></div>
+ <button class="btn ghost">{{ "Tắt chế độ chỉ cho phép" if allow_mode else "Bật chế độ chỉ cho phép" }}</button></form>
 {% for a in pol.apps %}<div class="row"><div class="grow"><b>{{ a.name }}</b><p class="mute small">{{ a.exe }} · {{ "có mã hash" if a.sha256 else "chưa có hash" }}</p></div>
  <span class="tag off">{{ gname(a.group) }}</span>
  <form method="post" action="/children/{{ c.id }}/apps/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="exe" value="{{ a.exe }}"><button class="btn {{ '' if a.enabled else 'ghost' }}">{{ "Đang cho phép" if a.enabled else "Đang chặn" }}</button></form>
